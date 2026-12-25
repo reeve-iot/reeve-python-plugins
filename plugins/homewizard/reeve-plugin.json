@@ -1,0 +1,32 @@
+{
+  "pluginTypeId": "homewizard",
+  "displayName": "HomeWizard",
+  "description": "Read HomeWizard energy, water and battery meters and switch Energy Sockets directly over your home network, without the cloud.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "versions": [ "3.14", "3.15" ] },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [ "settings" ],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "HomeWizard",
+      "description": "Reads one HomeWizard device over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The IP address or name of the device. Example: 192.0.2.20", "options": null },
+        { "name": "token", "label": "Token", "type": "Password", "required": false, "sensitive": true, "defaultValue": null, "description": "The device gives it when its button is pressed. Empty for a device with API v1.", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": "mdns", "criteria": { "serviceType": "_hwenergy._tcp.local" }, "prefill": { "host": "$candidate.metadata.host" } },
+        { "type": "mdns", "criteria": { "serviceType": "_homewizard._tcp.local" }, "prefill": { "host": "$candidate.metadata.host" } }
+      ],
+      "requestedPermissions": [ "settings" ],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": true
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}

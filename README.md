@@ -8,6 +8,7 @@ integrations and keep the device library of the integration they come from.
 | [`blebox`](plugins/blebox/README.md) | BleBox switches, covers, lights and sensors | 3.14 or later |
 | [`wled`](plugins/wled/README.md) | LED strips and lamps with WLED | 3.14 and 3.15 |
 | [`wiz`](plugins/wiz/README.md) | WiZ lights, plugs and fans | 3.14 or later |
+| [`homewizard`](plugins/homewizard/README.md) | HomeWizard energy, water and battery meters and Energy Sockets | 3.14, 3.15 |
 
 A plugin runs in a plugin pool whose setting Python gives it a version the plugin accepts. Every plugin has versions of
 its own, listed in the [changelog](CHANGELOG.md).

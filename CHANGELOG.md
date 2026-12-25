@@ -30,3 +30,11 @@ yet is under `## <plugin> Unreleased`.
 - The plugin for WiZ devices: lights with color, color temperature and scenes, plugs with their power, ceiling fans and
   the motion sensors paired with them, over the local network. It needs a Reeve host with SDK 1.15.0 support and a plugin
   pool with Python 3.14 or later.
+
+## homewizard Unreleased
+
+### Added
+
+- The plugin for HomeWizard devices: P1 meter with the gas, water and heat meters behind it, kWh meter, Energy Socket,
+  Watermeter and Plug-In Battery, over the local network. A device with API v2 is paired with its button. It needs a
+  Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.

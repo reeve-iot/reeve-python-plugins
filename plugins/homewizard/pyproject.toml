@@ -1,0 +1,25 @@
+[project]
+name = "homewizard"
+version = "0"
+requires-python = ">=3.14,<3.16"
+dependencies = ["python-homewizard-energy==10.5.0", "reeve-plugin"]
+
+[dependency-groups]
+dev = ["cryptography", "pyright", "pytest>=9", "ruff"]
+
+[tool.reeve]
+build-from-source = ["reeve-plugin"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "2712aa592d531700996f344f995317e9a98ef2d8", subdirectory = "languages/python" }
+
+[tool.pytest]
+filterwarnings = ["error"]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
