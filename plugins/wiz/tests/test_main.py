@@ -6,7 +6,6 @@ import pywizlight.bulb
 import pywizlight.push_manager
 import reeve
 
-import devices
 import simulator
 from home import Home
 
@@ -50,17 +49,6 @@ class WizTests(Home):
         self.assertFalse(before)
         self.assertTrue(self.reeve.states[LIGHT]["isOn"])
 
-    async def test_without_pushes_a_command_shows_at_once_on_a_slow_device(self) -> None:
-        self.enterContext(mock.patch.object(devices, "SETTLE_SECONDS", 0.2))
-        with mock.patch.object(pywizlight.push_manager, "create_udp_socket", side_effect=OSError):
-            device = simulator.ColorLight()
-            light = await self.start(device)
-        device.lag = 0.05
-
-        await light.command(LIGHT, {"light.isOn": True})
-
-        self.assertTrue(self.reeve.states[LIGHT]["isOn"])
-
     async def test_two_devices_share_the_port_for_pushes(self) -> None:
         lights = simulator.ColorLight("a8bb50000001"), simulator.ColorLight("a8bb50000002")
         first, _ = [await self.start(device) for device in lights]
@@ -71,6 +59,19 @@ class WizTests(Home):
 
         await self.reeve.until(lambda: self.reeve.states["a8bb50000002-light"]["isOn"])
         self.assertFalse(self.reeve.states["a8bb50000001-light"]["isOn"])
+
+    async def test_a_second_instance_of_the_same_device_is_refused(self) -> None:
+        device = simulator.ColorLight()
+        address = await self.listen(device)
+        light = self.reeve.create(host=address)
+        await light.start()
+
+        with self.assertRaisesRegex(reeve.PluginError, "has an instance already"):
+            await self.reeve.create(host=address).start()
+
+        device.change(state=True)
+        await self.reeve.until(lambda: self.reeve.states[LIGHT]["isOn"])
+        await light.stop()
 
     async def test_a_device_without_power_is_offline_until_it_returns(self) -> None:
         device = simulator.ColorLight()
@@ -110,7 +111,7 @@ class WizTests(Home):
         self.give_up_after(0.2)
         device.is_silent = True
 
-        with self.assertRaisesRegex(reeve.PluginError, "did not take the command: it does not answer"):
+        with self.assertRaisesRegex(reeve.PluginError, "did not take the command"):
             await light.command(LIGHT, {"light.isOn": True})
 
     async def test_nothing_at_the_address_fails_the_start(self) -> None:

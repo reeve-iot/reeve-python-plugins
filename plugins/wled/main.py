@@ -1,13 +1,10 @@
 import asyncio
 import logging
-from collections.abc import Coroutine
-from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
 import reeve
 from reeve.polling import PollingPlugin
-from reeve.records import InputCommandRequest
 from wled import WLED, Device, WLEDConnectionError, WLEDError, WLEDUnsupportedVersionError
 
 import devices
@@ -19,6 +16,7 @@ class Wled(PollingPlugin):
     """One controller. It reports each change over its WebSocket, and it is polled while there is none."""
 
     interval = 10
+    command_errors = WLEDError
     wled: WLED
     controller: Device
 
@@ -27,22 +25,14 @@ class Wled(PollingPlugin):
         self.address = urlsplit(address).hostname or address
         session = await self.resources.enter_async_context(aiohttp.ClientSession())
         self.wled = await self.resources.enter_async_context(WLED(self.address, session=session))
-        self._tasks: set[asyncio.Task[None]] = set()
         self._listener: asyncio.Task[None] | None = None
-        self.resources.push_async_callback(self._cancel_tasks)
 
     async def refresh(self) -> None:
         if not self.wled.connected:
             self.controller = await self._ask()
             if self.controller.info.websocket is not None and (self._listener is None or self._listener.done()):
-                self._listener = self._run(self._listen())
+                self._listener = self.run_in_background(self._listen())
         self.devices = devices.of(self.wled, self.controller)
-
-    async def input_command(self, host: reeve.Host, request: InputCommandRequest, /) -> None:
-        try:
-            await super().input_command(host, request)
-        except WLEDError as error:
-            raise reeve.PluginError(f"{self.controller.info.name} did not take the command: {error}") from error
 
     async def _ask(self) -> Device:
         try:
@@ -66,18 +56,7 @@ class Wled(PollingPlugin):
 
     def _pushed(self, controller: Device) -> None:
         self.devices = devices.of(self.wled, controller)
-        self._run(self.report())
-
-    def _run(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
-        task = asyncio.create_task(work)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return task
-
-    async def _cancel_tasks(self) -> None:
-        for task in self._tasks:
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self.run_in_background(self.report())
 
 
 if __name__ == "__main__":

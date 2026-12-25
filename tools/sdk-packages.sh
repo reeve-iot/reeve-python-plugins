@@ -6,7 +6,7 @@ if [[ $# -ne 1 ]]; then
   exit 2
 fi
 
-commit=2712aa592d531700996f344f995317e9a98ef2d8
+commit=97dff537400f1c08e0bf6b6c515c2bf2f18f5215
 version=1.15.0
 
 mkdir -p "$1"

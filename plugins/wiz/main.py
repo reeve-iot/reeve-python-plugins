@@ -1,5 +1,4 @@
 import asyncio
-import contextvars
 from typing import ClassVar
 
 import reeve
@@ -9,7 +8,7 @@ from pywizlight.exceptions import WizLightConnectionError, WizLightError, WizLig
 from pywizlight.models import DiscoveredBulb
 from pywizlight.push_manager import PushManager
 from reeve.polling import PollingPlugin
-from reeve.records import DiscoveryScanResponse, Empty, InputCommandRequest, NativePluginFacts
+from reeve.records import DiscoveryScanResponse, Empty, NativePluginFacts
 
 import devices
 
@@ -21,6 +20,8 @@ class Wiz(PollingPlugin):
     facts: ClassVar[NativePluginFacts] = {"discoveryProviderType": "wiz"}
     scan: ClassVar[asyncio.Task[list[DiscoveredBulb]] | None] = None
     interval = 15
+    settle_time = 0.35
+    command_errors = WizLightError
     bulb: wizlight
     occupancy: devices.Occupancy
 
@@ -41,9 +42,9 @@ class Wiz(PollingPlugin):
             ) from error
         except (WizLightError, KeyError, TypeError, ValueError) as error:
             raise reeve.PluginError(f"The device at {host} does not answer like a WiZ device.") from error
+        if self.bulb.mac in PushManager.get().subscriptions:
+            raise reeve.PluginError(f"{devices.name_of(self.bulb)} has an instance already.")
         self.occupancy = devices.Occupancy(self.bulb)
-        self._context = contextvars.copy_context()
-        self._updates: set[asyncio.Task[None]] = set()
         await self.bulb.start_push(self._pushed)
 
     async def refresh(self) -> None:
@@ -57,14 +58,6 @@ class Wiz(PollingPlugin):
         if self.occupancy.look() and self.occupancy not in self.devices:
             self.devices = [*self.devices, self.occupancy]
 
-    async def input_command(self, host: reeve.Host, request: InputCommandRequest, /) -> None:
-        try:
-            await super().input_command(host, request)
-        except WizLightError as error:
-            raise reeve.PluginError(
-                f"{devices.name_of(self.bulb)} did not take the command: {_reason(error)}"
-            ) from error
-
     async def discovery_scan(self, host: reeve.Host, request: Empty, /) -> DiscoveryScanResponse:
         if Wiz.scan is None or Wiz.scan.done():
             Wiz.scan = asyncio.create_task(find_wizlights(SCAN_SECONDS, BROADCAST))
@@ -73,9 +66,7 @@ class Wiz(PollingPlugin):
         return {"candidates": [devices.candidate(bulb) for bulb in found if bulb.mac_address not in in_use]}
 
     def _pushed(self, states: list[PilotParser | None]) -> None:
-        update = asyncio.create_task(self.update(), context=self._context)
-        self._updates.add(update)
-        update.add_done_callback(self._updates.discard)
+        self.run_in_background(self.update())
 
 
 def _reason(error: Exception) -> str:

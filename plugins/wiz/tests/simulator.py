@@ -34,7 +34,6 @@ class Device(asyncio.DatagramProtocol):
         self.pilot = {"state": False, "sceneId": 0, "temp": 2700, "dimming": 100, **self.first_pilot}
         self.commands: list[dict[str, Any]] = []
         self.is_silent = False
-        self.lag: float = 0
         self.phone: str | None = None
 
     async def listen(self, address: str = "127.0.0.1", port: int = 0) -> int:
@@ -88,7 +87,7 @@ class Device(asyncio.DatagramProtocol):
             case "setPilot":
                 wanted = {name: value for name, value in params.items() if name != "sigTs"}
                 self.commands.append(wanted)
-                asyncio.get_running_loop().call_later(self.lag, partial(self.change, **{"src": "udp"} | wanted))
+                asyncio.get_running_loop().call_soon(partial(self.change, **{"src": "udp"} | wanted))
                 return {"result": {"success": True}}
             case _:
                 return {"error": NOT_FOUND}

@@ -5,7 +5,6 @@ import pywizlight.discovery
 import pywizlight.push_manager
 from pywizlight.push_manager import PushManager
 
-import devices
 import main
 import simulator
 
@@ -31,4 +30,3 @@ def stay_on_this_computer(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pywizlight.discovery, "create_udp_broadcast_socket", loopback_socket)
     monkeypatch.setattr(main, "BROADCAST", "127.0.0.1")
     monkeypatch.setattr(main, "SCAN_SECONDS", 0.2)
-    monkeypatch.setattr(devices, "SETTLE_SECONDS", 0)

@@ -14,6 +14,7 @@ TIMEOUT_SECONDS = 10
 
 class BleBox(PollingPlugin):
     interval = 5
+    command_errors = Error
     box: Box
 
     async def connect(self) -> None:

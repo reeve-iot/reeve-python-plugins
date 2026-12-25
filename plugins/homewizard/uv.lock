@@ -341,7 +341,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "python-homewizard-energy", specifier = "==10.5.0" },
-    { name = "reeve-plugin", git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=2712aa592d531700996f344f995317e9a98ef2d8" },
+    { name = "reeve-plugin", git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=97dff537400f1c08e0bf6b6c515c2bf2f18f5215" },
 ]
 
 [package.metadata.requires-dev]
@@ -685,7 +685,7 @@ wheels = [
 [[package]]
 name = "reeve-plugin"
 version = "1.14.1"
-source = { git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=2712aa592d531700996f344f995317e9a98ef2d8#2712aa592d531700996f344f995317e9a98ef2d8" }
+source = { git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=97dff537400f1c08e0bf6b6c515c2bf2f18f5215#97dff537400f1c08e0bf6b6c515c2bf2f18f5215" }
 
 [[package]]
 name = "ruff"

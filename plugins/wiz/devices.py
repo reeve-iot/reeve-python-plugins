@@ -1,4 +1,3 @@
-import asyncio
 import colorsys
 import math
 from collections.abc import Mapping, Sequence
@@ -43,9 +42,6 @@ FAN_DIRECTIONS = {0: "forward", 1: "reverse"}
 FAN_SPEEDS = 6
 
 OCCUPANCY_SOURCES = (PIR_SOURCE, "wfsens")
-
-SETTLE_SECONDS = 0.35
-"""How long a device goes on answering with its old state after a command."""
 
 
 async def of(bulb: wizlight) -> list[reeve.devices.Device]:
@@ -155,7 +151,6 @@ class Light(reeve.devices.Device):
             await self.bulb.turn_on(PilotBuilder(**pilot))
         if speed is not None:
             await self.bulb.set_speed(speed)
-        await asyncio.sleep(SETTLE_SECONDS)
 
     @property
     def _kelvin(self) -> KelvinRange | None:
@@ -209,7 +204,6 @@ class Fan(reeve.devices.Device):
             await self.bulb.fan_turn_off()
         else:
             await self.bulb.fan_set_state(**wanted)
-        await asyncio.sleep(SETTLE_SECONDS)
 
 
 class Outlet(reeve.devices.Device):
@@ -247,7 +241,6 @@ class Outlet(reeve.devices.Device):
             if key != "outlet.channels[0].isOn":
                 raise self.cannot_set(key)
             await (self.bulb.turn_on(PilotBuilder()) if value else self.bulb.turn_off())
-        await asyncio.sleep(SETTLE_SECONDS)
 
 
 class Occupancy(reeve.devices.Device):
