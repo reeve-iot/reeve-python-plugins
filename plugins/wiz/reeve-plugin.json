@@ -1,0 +1,36 @@
+{
+  "pluginTypeId": "wiz",
+  "displayName": "WiZ",
+  "description": "Control WiZ lights, plugs and fans directly over your home network, without the cloud.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "minimum": "3.14" },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "WiZ",
+      "description": "Controls one WiZ device over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The IP address of the device, which the WiZ app shows. Give the device a fixed one in your router. Example: 192.0.2.20", "options": null },
+        { "name": "signingKey", "label": "Signing key", "type": "Password", "required": false, "sensitive": true, "defaultValue": null, "description": "Only for a device that refuses commands without one: the udp_signing_key from the export for local integrations in the WiZ app.", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": null, "criteria": { "manufacturer": "WiZ" }, "prefill": { "host": "$candidate.metadata.ip" } },
+        { "type": null, "criteria": { "oui": "A8BB50" }, "prefill": { "host": "$candidate.metadata.ip" } },
+        { "type": null, "criteria": { "oui": "D8A011" }, "prefill": { "host": "$candidate.metadata.ip" } },
+        { "type": null, "criteria": { "oui": "444F8E" }, "prefill": { "host": "$candidate.metadata.ip" } },
+        { "type": null, "criteria": { "oui": "6C2990" }, "prefill": { "host": "$candidate.metadata.ip" } },
+        { "type": "dhcp", "criteria": { "hostnamePattern": "^wiz_" }, "prefill": { "host": "$candidate.metadata.ip" } }
+      ],
+      "requestedPermissions": [],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": false
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}

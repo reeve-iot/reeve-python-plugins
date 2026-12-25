@@ -1,0 +1,314 @@
+import asyncio
+import json
+import logging
+import unittest
+from collections.abc import Mapping
+from typing import Any
+from unittest.mock import patch
+
+from reeve.testing import Harness, Instance
+
+import main
+import simulator
+from main import KEY_REFUSED, PAIR_AGAIN, WebOsTv
+from simulator import DEVICE_ID, Tv
+
+ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
+REDACTED = "***REDACTED***"
+HOST = {"host": "127.0.0.1"}
+
+
+class Log(logging.Handler):
+    """Everything that the plugin and its libraries write at any level."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[str] = []
+        self.setFormatter(logging.Formatter("%(name)s %(levelname)s: %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(self.format(record))
+
+
+class MainTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.reeve = await self.enterAsyncContext(Harness(WebOsTv, "reeve-plugin.json"))
+        root, self.log = logging.getLogger(), Log()
+        level = root.level
+        root.addHandler(self.log)
+        root.setLevel(logging.NOTSET)
+        self.addCleanup(root.setLevel, level)
+        self.addCleanup(root.removeHandler, self.log)
+        self.tv = Tv()
+        self.addAsyncCleanup(self.tv.switch_off)
+
+    async def start(self, key: str) -> Instance:
+        instance = self.reeve.create(**HOST, clientKey=key, deviceId=DEVICE_ID, name="LG webOS TV OLED")
+        await instance.start()
+        return instance
+
+    async def submit(self, step: str, answers: Mapping[str, Any], before: Mapping[str, Any]) -> Any:
+        return await self.reeve.call(
+            "config_flow.submit",
+            {"flowId": "Kq3x-Zw81", "userId": ID, "stepId": step, "answers": answers, "priorStepAnswers": before},
+        )
+
+    async def repair(self, instance: Instance | None, step: str) -> Any:
+        request: dict[str, Any] = {
+            "repairFlowId": PAIR_AGAIN,
+            "flowId": "p0Lw_1aa",
+            "userId": ID,
+            "pluginInstanceId": ID,
+            "issueId": ID,
+            "stepId": step,
+            "answers": {},
+            "priorStepAnswers": {},
+        }
+        return await (self.reeve if instance is None else instance).call("repair_flow.submit", request)
+
+    def configured(self, key: str) -> dict[str, str]:
+        configuration = {**HOST, "clientKey": key, "deviceId": DEVICE_ID, "wakeAddress": "192.0.2.255"}
+        self.reeve.answer("settings.config.get", {"config": configuration})
+        return configuration
+
+    def assert_is_secret(self, *keys: str) -> None:
+        reported = json.dumps([self.reeve.asked("issue.raise"), self.reeve.devices, self.reeve.states])
+        for key in keys:
+            self.assertNotIn(key, "\n".join(self.log.lines))
+            self.assertNotIn(key, reported)
+
+
+class ConfigFlowTests(MainTests):
+    async def test_accepting_on_the_screen_gives_what_the_plugin_starts_with(self) -> None:
+        await self.tv.switch_on()
+
+        form = await self.reeve.call("config_flow.start")
+        screen = await self.submit(form["id"], HOST | {"wakeAddress": ""}, {})
+        waiting = asyncio.create_task(self.submit("screen", {}, {form["id"]: HOST | {"wakeAddress": ""}}))
+        await self.tv.asks.wait()
+        self.assertFalse(waiting.done())
+        waiting.cancel()
+        await asyncio.wait([waiting])
+        self.tv.accept()
+        done = await self.submit("screen", {}, {form["id"]: HOST | {"wakeAddress": ""}})
+
+        self.assertEqual([field["name"] for field in form["fields"]], ["host", "wakeAddress"])
+        self.assertEqual((screen["kind"], screen["step"]["mode"]), ("Next", "Polling"))
+        [key] = self.tv.keys
+        self.assertEqual(
+            done,
+            {
+                "kind": "Finish",
+                "finalConfig": {
+                    **HOST,
+                    "clientKey": key,
+                    "deviceId": DEVICE_ID,
+                    "name": "LG webOS TV OLED55C16LA",
+                    "mac": "aa:bb:cc:00:00:01,aa:bb:cc:00:00:02",
+                },
+            },
+        )
+        instance = self.reeve.create(**done["finalConfig"])
+        await instance.start()
+        self.assertEqual(self.reeve.devices[DEVICE_ID]["friendlyName"], "LG webOS TV OLED55C16LA")
+        self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"])
+        self.assertEqual(self.tv.questions, 2)
+        self.assert_is_secret(key)
+
+    async def test_declining_on_the_screen_leads_back_to_the_address(self) -> None:
+        await self.tv.switch_on()
+        self.tv.accept(False)
+
+        answer = await self.submit("screen", {}, {"device": HOST | {"wakeAddress": "192.0.2.255"}})
+
+        self.assertEqual((answer["kind"], answer["step"]["id"]), ("Next", "device"))
+        self.assertIn("was not told to accept Reeve", answer["step"]["description"])
+        self.assertEqual([field["defaultValue"] for field in answer["step"]["fields"]], ["127.0.0.1", "192.0.2.255"])
+
+    async def test_a_tv_that_is_off_cannot_be_paired(self) -> None:
+        answer = await self.submit("screen", {}, {"device": HOST})
+
+        self.assertEqual(answer["step"]["id"], "device")
+        self.assertEqual(answer["step"]["description"], "The TV at 127.0.0.1 does not answer. It has to be on.")
+
+    async def test_a_device_of_another_maker_is_not_paired(self) -> None:
+        async def toaster(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\ntoast")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(toaster, "127.0.0.1", 0)
+        self.addCleanup(server.close)
+        simulator.PORTS[simulator.WS] = server.sockets[0].getsockname()[1]
+
+        answer = await self.submit("screen", {}, {"device": HOST})
+
+        self.assertEqual(answer["step"]["id"], "device")
+        self.assertIn("does not answer like an LG webOS TV", answer["step"]["description"])
+
+    async def test_the_address_for_switching_on_is_checked(self) -> None:
+        answer = await self.submit("device", HOST | {"wakeAddress": "tv.home"}, {})
+
+        self.assertEqual(
+            answer, {"kind": "Retry", "message": "The address for switching on has to be an IPv4 address."}
+        )
+
+    async def test_a_new_address_keeps_the_key(self) -> None:
+        configured = {"host": "192.0.2.1", "wakeAddress": "192.0.2.255", "clientKey": REDACTED, "deviceId": DEVICE_ID}
+
+        done = await self.submit("device", HOST | {"wakeAddress": ""}, {"__options_flow_prior__": configured})
+
+        self.assertEqual(done, {"kind": "Finish", "finalConfig": configured | HOST})
+
+
+class KeyTests(MainTests):
+    async def test_a_key_that_the_tv_forgot_is_replaced_by_the_repair(self) -> None:
+        await self.tv.switch_on()
+        old = self.tv.key()
+        instance = await self.start(old)
+        configuration = self.configured(old)
+        self.tv.keys.clear()
+        self.tv.accept(False)
+
+        await self.tv.switch_off()
+        await self.tv.switch_on()
+        await self.reeve.advance(30)
+        questions, away, health = self.tv.questions, self.reeve.online[DEVICE_ID], await instance.call("health.get")
+        ready = await instance.call("repair_flow.start", {"repairFlowId": PAIR_AGAIN})
+        screen = await self.repair(instance, ready["id"])
+        declined = await self.repair(instance, screen["step"]["id"])
+        self.tv.accept()
+        done = await self.repair(instance, screen["step"]["id"])
+
+        self.assertEqual((questions, away), (1, False))
+        self.assertEqual(
+            health,
+            {"status": "Degraded", "message": "The TV at 127.0.0.1 does not accept the key of Reeve any more."},
+        )
+        [issue] = self.reeve.asked("issue.raise")
+        self.assertEqual((issue["code"], issue["severity"], issue["repairFlowId"]), (KEY_REFUSED, "Error", PAIR_AGAIN))
+        self.assertEqual((ready["mode"], screen["step"]["mode"]), ("InfoMessage", "Polling"))
+        self.assertEqual(declined["step"]["id"], ready["id"])
+        self.assertIn("was not told to accept Reeve", declined["step"]["description"])
+        self.assertEqual(done["kind"], "Finish")
+        [new] = self.tv.keys
+        [saved] = self.reeve.asked("settings.config.save")
+        self.assertEqual(
+            saved,
+            {"instanceId": ID, "config": configuration | {"clientKey": new}, "sensitiveFieldNames": ["clientKey"]},
+        )
+        self.assertTrue(self.reeve.online[DEVICE_ID] and self.reeve.states[DEVICE_ID]["isOn"])
+        self.assertEqual(await instance.call("health.get"), {"status": "Healthy"})
+        self.assertEqual(self.reeve.asked("issue.clear")[-1], {"code": KEY_REFUSED})
+        self.assert_is_secret(old, new)
+
+    async def test_a_key_that_is_wrong_from_the_start_is_repaired_without_the_instance(self) -> None:
+        await self.tv.switch_on()
+        self.tv.accept(False)
+        instance = await self.start("WRONG-KEY")
+        self.configured("WRONG-KEY")
+        self.assertEqual((await instance.call("health.get"))["status"], "Degraded")
+        self.assertFalse(self.reeve.online[DEVICE_ID])
+        await instance.stop()
+        self.tv.accept()
+
+        done = await self.repair(None, "screen")
+
+        self.assertEqual(done["kind"], "Finish")
+        [key] = self.tv.keys
+        self.assertEqual(self.reeve.asked("settings.config.save")[0]["config"]["clientKey"], key)
+        self.assert_is_secret("WRONG-KEY", key)
+
+    async def test_the_question_of_a_running_tv_can_be_accepted_later(self) -> None:
+        await self.tv.switch_on()
+        self.tv.answer = asyncio.get_running_loop().create_future()
+        self.configured("OLD-KEY")
+        with patch.object(main, "LET_IN_SECONDS", 0.3):
+            instance = await self.start("OLD-KEY")
+            asked, away = await instance.call("health.get"), self.reeve.online[DEVICE_ID]
+            self.tv.answer.set_result(True)
+            await self.reeve.until(lambda: self.reeve.devices[DEVICE_ID]["source"]["allowedValues"])
+        await self.reeve.advance(10)
+        health = await instance.call("health.get")
+        [issue] = self.reeve.asked("issue.raise")
+        done = await self.repair(instance, "ready")
+        [key] = self.tv.keys
+
+        self.assertEqual(asked["status"], "Degraded")
+        self.assertIn("Accept it when the TV asks", asked["message"])
+        self.assertFalse(away)
+        self.assertEqual(health, {"status": "Healthy"})
+        self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"])
+        self.assertEqual(
+            (issue["severity"], issue["message"]), ("Warning", "The TV at 127.0.0.1 gave Reeve a new key.")
+        )
+        self.assertEqual(done["kind"], "Finish")
+        self.assertEqual(self.tv.questions, 1)
+        self.assertEqual(self.reeve.asked("settings.config.save")[0]["config"]["clientKey"], key)
+        self.assertEqual(self.reeve.asked("issue.clear"), [{"code": KEY_REFUSED}])
+        self.assert_is_secret("OLD-KEY", key)
+
+
+class AwayTests(MainTests):
+    async def test_a_tv_that_is_off_at_the_start_is_there_and_off(self) -> None:
+        instance = await self.start(self.tv.key())
+        off, health = dict(self.reeve.states[DEVICE_ID]), await instance.call("health.get")
+
+        await self.tv.switch_on()
+        await self.reeve.advance(10)
+
+        self.assertEqual((off["isOn"], off["state"]), (False, "off"))
+        self.assertTrue(self.reeve.online[DEVICE_ID])
+        self.assertEqual(
+            health,
+            {
+                "status": "Healthy",
+                "message": "The TV at 127.0.0.1 does not answer. That is normal while the TV is off.",
+            },
+        )
+        self.assertEqual(self.reeve.states[DEVICE_ID]["source"], "Netflix")
+        self.assertEqual(await instance.call("health.get"), {"status": "Healthy"})
+        self.assertEqual(self.reeve.asked("issue.raise"), [])
+        self.assertEqual([line for line in self.log.lines if "WARNING" in line or "ERROR" in line], [])
+
+    async def test_a_tv_that_loses_its_power_is_off_at_once_and_returns(self) -> None:
+        await self.tv.switch_on()
+        await self.start(self.tv.key())
+
+        await self.tv.switch_off()
+        await self.reeve.until(lambda: self.reeve.states[DEVICE_ID]["state"] == "off")
+        await self.reeve.advance(60)
+        await self.tv.switch_on()
+        await self.reeve.advance(10)
+
+        self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"])
+        self.assertEqual(self.reeve.asked("device.availability"), [])
+        self.assertEqual(self.tv.questions, 0)
+
+    async def test_a_tv_that_starts_takes_its_key_a_little_later(self) -> None:
+        self.tv.is_booting = True
+        await self.tv.switch_on()
+        instance = await self.start(self.tv.key())
+        health = await instance.call("health.get")
+        self.tv.is_booting = False
+
+        await self.reeve.advance(10)
+
+        self.assertEqual(health["status"], "Healthy")
+        self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"])
+        self.assertEqual((self.reeve.asked("issue.raise"), self.tv.questions), ([], 0))
+
+    async def test_a_tv_that_takes_the_connection_and_says_nothing_is_off(self) -> None:
+        async def silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.read()
+            writer.close()
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        self.addCleanup(server.close)
+        simulator.PORTS[simulator.WSS] = server.sockets[0].getsockname()[1]
+
+        instance = await self.start(self.tv.key())
+
+        self.assertFalse(self.reeve.states[DEVICE_ID]["isOn"])
+        self.assertEqual((await instance.call("health.get"))["status"], "Healthy")

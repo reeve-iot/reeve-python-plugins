@@ -1,100 +1,144 @@
-import asyncio
-import sys
 import unittest
-from pathlib import Path
-from types import SimpleNamespace as Fake
-from unittest.mock import AsyncMock
+from collections.abc import Mapping
+from typing import Any
 
-sys.path.insert(0, str(Path(__file__).parents[1]))
-import devices
+import reeve
+from reeve.testing import Harness, Instance
 
-
-def box(**features):
-    return Fake(unique_id="abc", name="Hall", features=features)
+import simulator
+from main import BleBox
 
 
-def sensor(kind, value, **more):
-    return Fake(device_class=kind, native_value=value, is_error=False, **more)
+class DeviceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.reeve = await self.enterAsyncContext(Harness(BleBox, "reeve-plugin.json"))
 
+    async def start(self, product: simulator.Product) -> Instance:
+        await product.listen()
+        self.addAsyncCleanup(product.close)
+        box = self.reeve.create(host="127.0.0.1", port=product.port)
+        await box.start()
+        return box
 
-def cover(**more):
-    values = {
-        "current": 30, "is_position_inverted": True, "is_slider": True, "has_stop": True,
-        "has_tilt": False, "is_calibrated": False, "tilt_current": None, "state": 1,
-        "cover_type": None, "async_set_position": AsyncMock(), "async_stop": AsyncMock(),
-    }
-    return Fake(**values | more)
+    async def states_after(self, box: Instance, source_id: str, *commands: Mapping[str, Any]) -> list[dict[str, Any]]:
+        states = [self.reeve.states[source_id]]
+        for command in commands:
+            await box.command(source_id, command)
+            states.append(self.reeve.states[source_id])
+        return states
 
+    async def test_a_tilting_shutter(self) -> None:
+        product = simulator.ShutterBox("Blind", "a")
+        box = await self.start(product)
 
-def command(device, **values):
-    asyncio.run(device.command({key.replace("__", "."): value for key, value in values.items()}))
+        states = await self.states_after(
+            box, "a-cover1", state("open"), {"cover.position": 30}, {"cover.tiltPercent": 75}, state("stop")
+        )
 
+        self.assertEqual(
+            [(state["position"], state["state"], state["tiltPercent"]) for state in states],
+            [(0, "close", 0), (100, "opening", 0), (30, "closing", 0), (30, "closing", 75), (30, "open", 75)],
+        )
+        self.assertEqual(product.commands, ["GET /s/u", "GET /s/p/70", "GET /s/t/25", "GET /s/s"])
 
-class DevicesTests(unittest.TestCase):
-    def test_the_relays_of_a_box_are_channels_of_one_switch(self):
-        relays = [Fake(name=None, is_on=on, async_turn_on=AsyncMock(), async_turn_off=AsyncMock()) for on in (True, False)]
-        [switch] = devices.of(box(switches=relays))
+    async def test_a_garage_door_opens_and_closes_and_takes_no_position(self) -> None:
+        box = await self.start(simulator.GateBox("Garage", "g"))
 
-        asyncio.run(switch.command({"switch.channels[1].isOn": True}))
+        states = await self.states_after(box, "g-cover1", state("open"), state("close"))
 
-        self.assertEqual([channel["isOn"] for channel in switch.state()["channels"]], [True, False])
-        relays[1].async_turn_on.assert_awaited_once()
-        relays[0].async_turn_on.assert_not_awaited()
+        self.assertEqual(
+            [(state["position"], state["state"]) for state in states], [(0, "close"), (100, "open"), (0, "close")]
+        )
+        self.assertEqual(states[0]["deviceClass"], "garage")
+        self.assertFalse(self.reeve.devices["g-cover1"]["position"]["isControllable"])
+        with self.assertRaisesRegex(reeve.PluginError, "cannot be set"):
+            await box.command("g-cover1", {"cover.position": 30})
 
-    def test_a_channel_the_box_does_not_have_is_refused(self):
-        [switch] = devices.of(box(switches=[Fake(name=None, is_on=True)]))
+    async def test_a_gate_that_does_not_know_its_position_reports_none(self) -> None:
+        product = simulator.GateBox("Gate", "g")
+        product.position = -1
 
-        with self.assertRaises(devices.Unsupported):
-            asyncio.run(switch.command({"switch.channels[1].isOn": True}))
+        await self.start(product)
 
-    def test_a_cover_is_open_at_100_and_the_box_counts_the_other_way(self):
-        blind = cover()
-        [device] = devices.of(box(covers=[blind]))
+        self.assertIsNone(self.reeve.states["g-cover1"].get("position"))
+        self.assertIsNone(self.reeve.states["g-cover1"].get("state"))
 
-        command(device, cover__position=80.0)
+    async def test_the_relays_of_a_box_are_channels_of_one_switch(self) -> None:
+        product = simulator.SwitchBoxD("Lamps", "b")
+        box = await self.start(product)
 
-        self.assertEqual(device.state()["position"], 70)
-        self.assertEqual(device.state()["state"], "opening")
-        blind.async_set_position.assert_awaited_once_with(20)
+        states = await self.states_after(box, "b-switch", {"switch.channels[0].isOn": True})
 
-    def test_a_cover_without_a_known_position_reports_none(self):
-        [device] = devices.of(box(covers=[cover(current=-1)]))
+        self.assertEqual(
+            [[(channel["label"], channel["isOn"]) for channel in state["channels"]] for state in states],
+            [[("Kitchen", False), ("Hall", True)], [("Kitchen", True), ("Hall", True)]],
+        )
+        self.assertEqual(product.commands, ["GET /s/0/1"])
+        meter = self.reeve.states["b-sensor1"]
+        self.assertEqual((meter["power"], meter["energy"]), (80, 137))
 
-        self.assertNotIn("position", device.state())
+    async def test_a_channel_the_box_does_not_have_is_refused(self) -> None:
+        box = await self.start(simulator.SwitchBoxD("Lamps", "b"))
 
-    def test_a_brightness_in_percent_becomes_the_value_of_the_light(self):
-        light = Fake(index=None, is_on=True, brightness=128, color_mode=3, sensible_on_value="ff",
-                     apply_brightness=lambda value, brightness: (value, brightness), async_on=AsyncMock(), async_off=AsyncMock())
-        [device] = devices.of(box(lights=[light]))
+        with self.assertRaises(reeve.PluginError) as refused:
+            await box.command("b-switch", {"switch.channels[2].isOn": True})
 
-        command(device, light__isOn=True, light__brightness=100.0)
-        command(device, light__brightness=0.0)
+        self.assertEqual(refused.exception.code, "NOT_SUPPORTED")
 
-        self.assertEqual(device.state()["brightness"], 50)
-        light.async_on.assert_awaited_once_with(("ff", 255))
-        light.async_off.assert_awaited_once()
+    async def test_a_dimmer(self) -> None:
+        box = await self.start(simulator.DimmerBox("Dimmer", "c"))
 
-    def test_different_readings_share_a_sensor_and_equal_ones_do_not(self):
-        found = devices.of(box(
-            sensors=[sensor("temperature", 21.5), sensor("temperature", 4.0), sensor("humidity", 40), sensor("frequency", 50)],
-            binary_sensors=[Fake(device_class="moisture", state=True)]))
+        states = await self.states_after(
+            box,
+            "c-light1",
+            {"light.isOn": True},
+            {"light.isOn": True, "light.brightness": 40},
+            {"light.brightness": 0},
+            {"light.brightness": 0.1},
+            {"light.isOn": False},
+        )
 
-        first, second = (device.state() for device in found)
-        self.assertEqual((first["temperature"], first["humidity"], first["leakDetected"]), (21.5, 40, True))
+        self.assertEqual(
+            [(state["isOn"], state["brightness"]) for state in states],
+            [(False, 0), (True, 100), (True, 40), (False, 0), (True, 0), (False, 0)],
+        )
+
+    async def test_a_colour_light_keeps_its_colour_at_another_brightness(self) -> None:
+        product = simulator.LightBox("Strip", "d")
+        box = await self.start(product)
+
+        states = await self.states_after(box, "d-light1", {"light.brightness": 50})
+
+        self.assertEqual(states[-1]["brightness"], 50)
+        self.assertEqual(product.color, "00804000")
+
+    async def test_different_readings_share_a_sensor_and_equal_ones_do_not(self) -> None:
+        await self.start(
+            simulator.MultiSensor(
+                "Bath", "e", ("temperature", 2187), ("humidity", 4615), ("flood", 0), ("wind", 12), ("temperature", 400)
+            )
+        )
+
+        first, second = self.reeve.states["e-sensor1"], self.reeve.states["e-sensor2"]
+        self.assertEqual((first["temperature"], first["humidity"], first["leakDetected"]), (21.9, 46.15, False))
         self.assertEqual(second["temperature"], 4.0)
         self.assertNotIn("humidity", second)
+        self.assertNotIn("wind", self.reeve.devices["e-sensor1"])
 
-    def test_milliamperes_and_kilowatt_hours_become_the_units_of_reeve(self):
-        [device] = devices.of(box(sensors=[sensor("current", 1500), sensor("forwardActiveEnergy", 2.5)]))
+    async def test_milliamperes_and_kilowatt_hours_become_the_units_of_reeve(self) -> None:
+        await self.start(simulator.MultiSensor("Meter", "m", ("current", 1500), ("forwardActiveEnergy", 2500)))
 
-        self.assertEqual((device.state()["current"], device.state()["energy"]), (1.5, 2500))
+        meter = self.reeve.states["m-sensor1"]
+        self.assertEqual((meter["current"], meter["energy"]), (1.5, 2500))
 
-    def test_a_broken_probe_reports_no_value(self):
-        broken = sensor("temperature", -999)
-        broken.is_error = True
+    async def test_a_broken_probe_reports_no_value(self) -> None:
+        product = simulator.MultiSensor("Air", "f", ("temperature", 0))
+        product.sensors[0]["state"] = product.broken
 
-        self.assertNotIn("temperature", devices.of(box(sensors=[broken]))[0].state())
+        await self.start(product)
+
+        self.assertIsNone(self.reeve.states["f-sensor1"].get("temperature"))
 
 
-if __name__ == "__main__":
-    unittest.main()
+def state(wanted: str) -> Mapping[str, Any]:
+    return {"cover.state": {"kind": "Enum", "tokenValue": wanted}}

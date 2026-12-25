@@ -4,8 +4,9 @@
   "description": "Control BleBox switches, covers, lights and sensors directly over your home network, without the cloud.",
   "version": "0.1.0",
   "executable": "python-plugin",
+  "python": { "minimum": "3.14" },
   "capabilities": [ "input" ],
-  "minSdkVersion": "1.14.1",
+  "minSdkVersion": "1.15.0",
   "permissions": [],
   "declared": {
     "schemaVersion": 1,

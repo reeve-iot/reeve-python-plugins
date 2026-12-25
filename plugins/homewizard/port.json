@@ -1,0 +1,5 @@
+{
+  "integration": "homewizard",
+  "commit": "a81dd6cef95a364b9d1bfa0345a825a0c20e4804",
+  "library": "python-homewizard-energy"
+}

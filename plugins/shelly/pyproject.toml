@@ -1,0 +1,36 @@
+[project]
+name = "shelly"
+version = "0"
+requires-python = ">=3.14,<3.16"
+dependencies = ["aioshelly==14.9.0", "reeve-plugin"]
+
+[dependency-groups]
+dev = ["pyright", "pytest>=9", "ruff"]
+
+[tool.reeve]
+build-from-source = ["reeve-plugin"]
+
+[tool.reeve.notices]
+aiohttp = "../../notices/aiohttp.txt"
+dbus-fast = "../../notices/dbus-fast.txt"
+meteorjson = "../../notices/meteorjson.txt"
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux'"]
+override-dependencies = [
+    "bluetooth-data-tools; sys_platform == 'never'",
+    "habluetooth; sys_platform == 'never'",
+    "zeroconf; sys_platform == 'never'",
+]
+
+[tool.uv.sources]
+reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "4e6c5989237a36906c0aad2dff129625685b7542", subdirectory = "languages/python" }
+
+[tool.pytest]
+filterwarnings = ["error"]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.pyright]
+typeCheckingMode = "strict"

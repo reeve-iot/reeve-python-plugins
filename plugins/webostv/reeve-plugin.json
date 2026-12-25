@@ -1,0 +1,35 @@
+{
+  "pluginTypeId": "webostv",
+  "displayName": "LG webOS TV",
+  "description": "Control an LG TV with webOS directly over your home network: power, volume, apps, inputs, channels and playback.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "versions": [ "3.14", "3.15" ] },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [ "settings" ],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "LG webOS TV",
+      "description": "Controls one LG TV with webOS over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The IP address or name of the TV. Example: 192.0.2.20", "options": null },
+        { "name": "wakeAddress", "label": "Address for switching on", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "Where the Wake-on-LAN packet goes. Empty for the whole network of the pool.", "options": null },
+        { "name": "clientKey", "label": "Key", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": "The TV gives it when Reeve is accepted on its screen.", "options": null },
+        { "name": "deviceId", "label": "Identifier", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The TV tells it when it is paired.", "options": null },
+        { "name": "name", "label": "Name", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "The model, which the TV tells when it is paired.", "options": null },
+        { "name": "mac", "label": "Hardware addresses", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "For switching on. The TV tells them when it is paired.", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": "ssdp", "criteria": { "serviceType": "urn:lge-com:service:webos-second-screen:1" }, "prefill": { "host": "$candidate.metadata.address" } }
+      ],
+      "requestedPermissions": [ "settings" ],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": true
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}

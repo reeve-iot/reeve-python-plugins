@@ -1,0 +1,34 @@
+{
+  "pluginTypeId": "synology-dsm",
+  "displayName": "Synology NAS",
+  "description": "See the load, temperature, volumes, disks and updates of a Synology NAS directly over your home network, without the cloud.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "versions": [ "3.14", "3.15" ] },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [ "settings" ],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "Synology NAS",
+      "description": "Reads one Synology NAS over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The name or IP address of the NAS. Reeve uses HTTPS on port 5001. For anything else enter the whole address, such as http://192.0.2.20:5000.", "options": null },
+        { "name": "username", "label": "User name", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "A user of the NAS in the group administrators.", "options": null },
+        { "name": "password", "label": "Password", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": null, "options": null },
+        { "name": "deviceToken", "label": "Device token", "type": "Password", "required": false, "sensitive": true, "defaultValue": null, "description": "The NAS gives it for a one-time code, so that it does not ask for another one. Empty for a user without two-factor authentication.", "options": null },
+        { "name": "verifyCertificate", "label": "Check the certificate", "type": "Boolean", "required": false, "sensitive": false, "defaultValue": "true", "description": "A NAS mostly makes its certificate itself, which no check accepts. With the check off the connection is encrypted, but another device could pose as the NAS.", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": "ssdp", "criteria": { "serviceType": "urn:schemas-upnp-org:device:Basic:1", "serverPattern": "^Synology/DSM" }, "prefill": { "host": "$candidate.metadata.address" } }
+      ],
+      "requestedPermissions": [ "settings" ],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": true
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}
