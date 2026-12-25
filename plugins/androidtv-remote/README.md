@@ -18,10 +18,8 @@ Turn the TV on and enter its address. The TV then shows a code of six characters
 
 Reeve suggests the plugin for a TV that its mDNS discovery finds, and enters the address.
 
-**Enter the code right away.** It belongs to one connection between the plugin and the TV. Reeve ends the process of a
-plugin that nothing has used for about 30 seconds, and that connection with it. A pool with several replicas can also
-hand the code to another replica than the one that is connected. In both cases the TV shows a new code, and Reeve asks
-for that one. When that goes on in a pool with several replicas, pair the TV in a pool with one.
+**Enter the code within a few minutes.** It belongs to one connection between the plugin and the TV. When that
+connection is gone, for example because the pool restarted, the TV shows a new code, and Reeve asks for that one.
 
 Editing the configuration asks for the address again and then for two settings:
 

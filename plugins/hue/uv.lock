@@ -364,7 +364,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohue", specifier = "==4.9.3" },
-    { name = "reeve-plugin", git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=97dff537400f1c08e0bf6b6c515c2bf2f18f5215" },
+    { name = "reeve-plugin", git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=9914fbc57b72cfd002cc1b10e326640543d4db3f" },
 ]
 
 [package.metadata.requires-dev]
@@ -642,7 +642,7 @@ wheels = [
 [[package]]
 name = "reeve-plugin"
 version = "1.14.1"
-source = { git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=97dff537400f1c08e0bf6b6c515c2bf2f18f5215#97dff537400f1c08e0bf6b6c515c2bf2f18f5215" }
+source = { git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=9914fbc57b72cfd002cc1b10e326640543d4db3f#9914fbc57b72cfd002cc1b10e326640543d4db3f" }
 
 [[package]]
 name = "ruff"
