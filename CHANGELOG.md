@@ -79,3 +79,12 @@ yet is under `## <plugin> Unreleased`.
   its volumes and disks with their state and use, and restarting and shutting it down, over the local network. A user
   with two-factor authentication enters a code once. It needs a Reeve host with SDK 1.15.0 support and a plugin pool
   with Python 3.14 or 3.15.
+
+## shelly Unreleased
+
+### Added
+
+- The plugin for Shelly devices of generation 2 and later: relays and plugs with their power, lights with colour and
+  colour temperature, covers with position and tilt, buttons, energy meters and sensors, over the local network. Changes
+  at the device show at once. Devices that sleep on a battery are not supported. It needs a Reeve host with SDK 1.15.0
+  support and a plugin pool with Python 3.14 or 3.15.

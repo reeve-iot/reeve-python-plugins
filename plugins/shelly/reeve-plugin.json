@@ -1,0 +1,31 @@
+{
+  "pluginTypeId": "shelly",
+  "displayName": "Shelly",
+  "description": "Control Shelly relays, plugs, lights and covers and use their inputs, meters and sensors directly over your home network, without the cloud.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "versions": [ "3.14", "3.15" ] },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [ "settings" ],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "Shelly",
+      "description": "Controls one Shelly device of generation 2 or later over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The IP address or name of the device. Example: 192.0.2.20", "options": null },
+        { "name": "password", "label": "Password", "type": "Password", "required": false, "sensitive": true, "defaultValue": null, "description": "Only for a device that is protected with a password.", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": "mdns", "criteria": { "serviceType": "_shelly._tcp.local" }, "prefill": { "host": "$candidate.metadata.address" } }
+      ],
+      "requestedPermissions": [ "settings" ],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": true
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}
