@@ -106,6 +106,10 @@ The library of a port moves when Home Assistant moves its pin, not before: Home 
 moves it reads the commits to the integration since the one in `port.json`, ports what applies and writes the new commit
 into `port.json`. Renovate leaves the library alone and updates the other packages in the lock.
 
+`.github/workflows/upstream.yml` looks every Monday whether an integration changed on the `dev` branch since the commit in
+`port.json`. It opens one issue for each such plugin, with the version of the library and the commits, and keeps it up to
+date. The pull request that moves the port closes the issue.
+
 ## Proposing a change
 
 Open a pull request against `main` and keep it to one topic. Update the documentation the change affects in the same pull
