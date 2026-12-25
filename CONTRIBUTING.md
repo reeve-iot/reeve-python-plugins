@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - [`uv`](https://docs.astral.sh/uv/) 0.14 or newer. It brings the versions of Python the tests run on.
-- To build a package: the .NET 11 SDK, and `gcc` for x86-64 and for arm64 (`gcc-aarch64-linux-gnu` on Debian and Ubuntu).
+- To build a package: the .NET 11 SDK.
 
 ## Layout
 
@@ -40,21 +40,19 @@ The tests run on every Python the plugin accepts. For a plugin with `minimum` th
 
 ## Building a package
 
-`reeve-plugin`, the command `reeve-python` and `reeve-plugindev` come from one commit of the
-[Reeve SDK](https://github.com/reeve-iot/reeve-sdk). `tools/sdk-packages.sh` builds the two tools from it. In the root of
-the repository:
+`reeve-python` comes from the package `reeve-plugin-dev` on PyPI and `reeve-plugindev` from nuget.org. In the root of the
+repository:
 
 ```bash
-tools/sdk-packages.sh build/sdk
-dotnet tool install Reeve.PluginDev --version 1.15.0 --source "$PWD/build/sdk" --tool-path build/tools
-uvx --from build/sdk/reeve_plugin_dev-*.whl reeve-python build --project plugins/blebox --out build/blebox
+dotnet tool install Reeve.PluginDev --version 1.15.0 --tool-path build/tools
+uvx --from reeve-plugin-dev==1.15.0 reeve-python build --project plugins/blebox --out build/blebox
 build/tools/reeve-plugindev pack --manifest plugins/blebox/reeve-plugin.json \
     --build linux-x64=build/blebox/linux-x64 --build linux-arm64=build/blebox/linux-arm64 \
     --out build/blebox-package --unsigned
 ```
 
-To move to another commit of the SDK, change it in `tools/sdk-packages.sh` and in `[tool.uv.sources]` of each plugin, and
-run `uv lock` in the directory of each plugin.
+To move to another release of the SDK, change `SDK_VERSION` in both `ci.yml` and `release.yml` and the version of
+`reeve-plugin` in `pyproject.toml` of each plugin, and run `uv lock` in the directory of each plugin.
 
 ## What CI checks
 
