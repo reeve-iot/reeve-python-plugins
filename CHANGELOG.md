@@ -62,3 +62,11 @@ yet is under `## <plugin> Unreleased`.
 - The plugin for TVs and streaming players with Android TV or Google TV: power, volume, mute, the current app, starting
   apps and playback, over the local network. A TV is paired with a code on its screen, and changes at the TV show at
   once. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
+
+## hue Unreleased
+
+### Added
+
+- The plugin for the Philips Hue Bridge with API v2: lights, rooms and zones with their scenes, plugs, buttons and dials,
+  and motion, temperature, light, contact and tamper sensors, over the local network. Changes show at once. The bridge
+  is paired with its button. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.

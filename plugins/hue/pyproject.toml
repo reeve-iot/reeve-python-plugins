@@ -1,0 +1,29 @@
+[project]
+name = "hue"
+version = "0"
+requires-python = ">=3.14,<3.16"
+dependencies = ["aiohue==4.9.3", "reeve-plugin"]
+
+[dependency-groups]
+dev = ["cryptography", "pyright", "pytest>=9", "ruff"]
+
+[tool.reeve]
+build-from-source = ["reeve-plugin"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "97dff537400f1c08e0bf6b6c515c2bf2f18f5215", subdirectory = "languages/python" }
+
+[tool.pytest]
+filterwarnings = ["error"]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+reportMissingTypeStubs = false
+reportUnknownArgumentType = false
+reportUnknownMemberType = false
+reportUnknownVariableType = false

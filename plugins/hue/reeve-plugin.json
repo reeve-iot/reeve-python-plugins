@@ -1,0 +1,33 @@
+{
+  "pluginTypeId": "hue",
+  "displayName": "Philips Hue",
+  "description": "Control the lights, rooms, scenes and plugs of a Hue Bridge and use its buttons and sensors directly over your home network, without the cloud.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "versions": [ "3.14", "3.15" ] },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [ "settings" ],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "Philips Hue",
+      "description": "Controls everything on one square Hue Bridge over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The IP address or name of the Hue Bridge. Example: 192.0.2.20", "options": null },
+        { "name": "applicationKey", "label": "Application key", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": "The bridge gives it when its button is pressed.", "options": null },
+        { "name": "certificate", "label": "Certificate", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The SHA-256 fingerprint of the certificate the bridge had when it was paired.", "options": null },
+        { "name": "bridgeId", "label": "Bridge ID", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The bridge tells it when it is paired.", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": "mdns", "criteria": { "serviceType": "_hue._tcp.local" }, "prefill": { "host": "$candidate.metadata.address" } }
+      ],
+      "requestedPermissions": [ "settings" ],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": true
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}
