@@ -18,7 +18,7 @@
         { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The IP address or name of the device. Example: 192.0.2.20", "options": null }
       ],
       "discoveryMatchers": [
-        { "type": "mdns", "criteria": { "serviceType": "_wled._tcp.local" }, "prefill": { "host": "$candidate.metadata.host" } }
+        { "type": "mdns", "criteria": { "serviceType": "_wled._tcp.local" }, "prefill": { "host": "$candidate.metadata.address" } }
       ],
       "requestedPermissions": [],
       "requestedDeviceTypes": [],

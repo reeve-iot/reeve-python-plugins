@@ -13,8 +13,7 @@ It is a port of the Home Assistant integration `wled` and uses the same library,
 |---|---|
 | Address | The IP address or name of the device, without a port: WLED answers at port 80 |
 
-Reeve suggests the plugin for a device it discovers when `_wled._tcp.local` is among the service types that its mDNS
-discovery looks for, the setting `Discovery:Mdns:ServiceTypes`.
+Reeve suggests the plugin for a device that its mDNS discovery finds, and enters the address.
 
 ## Devices
 

@@ -19,8 +19,8 @@
         { "name": "token", "label": "Token", "type": "Password", "required": false, "sensitive": true, "defaultValue": null, "description": "The device gives it when its button is pressed. Empty for a device with API v1.", "options": null }
       ],
       "discoveryMatchers": [
-        { "type": "mdns", "criteria": { "serviceType": "_hwenergy._tcp.local" }, "prefill": { "host": "$candidate.metadata.host" } },
-        { "type": "mdns", "criteria": { "serviceType": "_homewizard._tcp.local" }, "prefill": { "host": "$candidate.metadata.host" } }
+        { "type": "mdns", "criteria": { "serviceType": "_hwenergy._tcp.local" }, "prefill": { "host": "$candidate.metadata.address" } },
+        { "type": "mdns", "criteria": { "serviceType": "_homewizard._tcp.local" }, "prefill": { "host": "$candidate.metadata.address" } }
       ],
       "requestedPermissions": [ "settings" ],
       "requestedDeviceTypes": [],
