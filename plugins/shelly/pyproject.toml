@@ -10,6 +10,11 @@ dev = ["pyright", "pytest>=9", "ruff"]
 [tool.reeve]
 build-from-source = ["reeve-plugin"]
 
+[tool.reeve.notices]
+aiohttp = "../../notices/aiohttp.txt"
+dbus-fast = "../../notices/dbus-fast.txt"
+meteorjson = "../../notices/meteorjson.txt"
+
 [tool.uv]
 package = false
 environments = ["sys_platform == 'linux'"]

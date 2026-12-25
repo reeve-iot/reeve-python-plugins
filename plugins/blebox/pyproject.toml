@@ -10,6 +10,9 @@ dev = ["pyright", "pytest>=9", "ruff"]
 [tool.reeve]
 build-from-source = ["reeve-plugin"]
 
+[tool.reeve.notices]
+aiohttp = "../../notices/aiohttp.txt"
+
 [tool.uv]
 package = false
 

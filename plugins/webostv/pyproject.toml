@@ -10,6 +10,10 @@ dev = ["cryptography", "pyright", "pytest>=9", "ruff"]
 [tool.reeve]
 build-from-source = ["reeve-plugin"]
 
+[tool.reeve.notices]
+aiohttp = "../../notices/aiohttp.txt"
+aiowebostv = "../../notices/aiowebostv.txt"
+
 [tool.uv]
 package = false
 

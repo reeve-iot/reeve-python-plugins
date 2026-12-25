@@ -46,6 +46,7 @@ def test_a_change_to_one_plugin_checks_that_plugin_only(root: Path) -> None:
         (["plugins/lamp/main.py", "ruff.toml"], ["lamp", "meter"]),
         ([".github/workflows/ci.yml"], ["lamp", "meter"]),
         (["tools/sdk-packages.sh"], ["lamp", "meter"]),
+        (["notices/some-package.txt"], ["lamp", "meter"]),
     ],
 )
 def test_what_all_plugins_share_checks_all_of_them(files: list[str], expected: list[str]) -> None:
