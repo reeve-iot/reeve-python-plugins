@@ -70,3 +70,12 @@ yet is under `## <plugin> Unreleased`.
 - The plugin for the Philips Hue Bridge with API v2: lights, rooms and zones with their scenes, plugs, buttons and dials,
   and motion, temperature, light, contact and tamper sensors, over the local network. Changes show at once. The bridge
   is paired with its button. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
+
+## synology-dsm Unreleased
+
+### Added
+
+- The plugin for a Synology NAS with DSM: load, memory, network, temperature, Security Advisor and updates of the NAS,
+  its volumes and disks with their state and use, and restarting and shutting it down, over the local network. A user
+  with two-factor authentication enters a code once. It needs a Reeve host with SDK 1.15.0 support and a plugin pool
+  with Python 3.14 or 3.15.

@@ -13,3 +13,4 @@ plugins/webostv: homeassistant/components/webostv
 plugins/fritzbox: homeassistant/components/fritzbox
 plugins/androidtv-remote: homeassistant/components/androidtv_remote
 plugins/hue: homeassistant/components/hue
+plugins/synology-dsm: homeassistant/components/synology_dsm

@@ -1,0 +1,25 @@
+[project]
+name = "synology-dsm"
+version = "0"
+requires-python = ">=3.14,<3.16"
+dependencies = ["py-synologydsm-api==2.12.2", "reeve-plugin"]
+
+[dependency-groups]
+dev = ["cryptography", "pyright", "pytest>=9", "ruff"]
+
+[tool.reeve]
+build-from-source = ["reeve-plugin"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "9914fbc57b72cfd002cc1b10e326640543d4db3f", subdirectory = "languages/python" }
+
+[tool.pytest]
+filterwarnings = ["error"]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
