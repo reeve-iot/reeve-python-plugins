@@ -7,3 +7,4 @@ This project is not affiliated with or endorsed by Home Assistant.
 
 plugins/blebox: homeassistant/components/blebox
 plugins/wled: homeassistant/components/wled
+plugins/wiz: homeassistant/components/wiz
