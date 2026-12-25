@@ -1,0 +1,33 @@
+{
+  "pluginTypeId": "fritzbox",
+  "displayName": "FRITZ!SmartHome",
+  "description": "Control the thermostats, plugs, lights, blinds, buttons and sensors of a FRITZ!Box directly over your home network, without the cloud.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "versions": [ "3.14", "3.15" ] },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [ "settings" ],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "FRITZ!SmartHome",
+      "description": "Controls the smart home devices of one FRITZ!Box over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The name or IP address of the FRITZ!Box, usually fritz.box. Put https:// before it for an encrypted connection.", "options": null },
+        { "name": "username", "label": "User name", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "A user of the FRITZ!Box who has the right Smart Home.", "options": null },
+        { "name": "password", "label": "Password", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": null, "options": null },
+        { "name": "verifyCertificate", "label": "Check the certificate", "type": "Boolean", "required": false, "sensitive": false, "defaultValue": "true", "description": "Only for an address with https://. A FRITZ!Box makes its certificate itself, which no check accepts. With the check off the connection is encrypted, but another device could pose as the FRITZ!Box.", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": "ssdp", "criteria": { "serviceType": "urn:schemas-upnp-org:device:fritzbox:1" }, "prefill": { "host": "$candidate.metadata.address" } }
+      ],
+      "requestedPermissions": [ "settings" ],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": true
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}

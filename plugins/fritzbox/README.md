@@ -1,0 +1,56 @@
+# FRITZ!SmartHome
+
+Controls the smart home devices of a FRITZ!Box directly over the home network, without the cloud. One instance of the
+plugin is one FRITZ!Box with all its devices, groups and routines, which it asks for their values every 30 seconds.
+Devices that you add to the box or remove from it follow by themselves.
+
+It is a port of the Home Assistant integration `fritzbox` and uses the same library,
+[`pyfritzhome`](https://github.com/hthiery/python-fritzhome).
+
+## Configuration
+
+Reeve finds a FRITZ!Box in the network by itself. Create a user for Reeve in the box under **System > FRITZ!Box Users**
+and give the user the right **Smart Home**.
+
+| Field | What to enter |
+|---|---|
+| Address | `fritz.box`, or the IP address of the box |
+| User name, password | The login of that user |
+| Check the certificate | Only for an address with `https://`, see below |
+
+When the box does not accept the login any more, Reeve shows a problem whose repair asks for a new one. The plugin does
+not go on trying a refused password, and it tries no login while the box blocks them after wrong ones.
+
+### Encryption
+
+With an address like `fritz.box` the connection is plain HTTP. The password itself is never sent, only an answer that
+the box can check with it.
+
+With `https://fritz.box` the connection is encrypted. A FRITZ!Box makes its certificate itself, so the check of the
+certificate fails and the plugin does not connect until you turn the check off. The connection is encrypted then too,
+but another device in the network could pose as the box. Leave the check on when your box has a certificate of a public
+authority, such as one for its MyFRITZ! name.
+
+## What is ported
+
+| FRITZ!SmartHome | Reeve |
+|---|---|
+| Radiator control, also a group of them | Climate: measured and target temperature from 8 to 28 °C, off and heat, the presets comfort, eco and boost, both preset temperatures, holiday, child lock, battery, and as a property whether an open window was detected |
+| Plug, also a group of them | Outlet: its switch, power, energy, voltage, current, child lock, and the temperature as a property |
+| Lamp, also a group of them | Light: on and off, brightness, colour and colour temperature |
+| Blind | Cover: position, open, close and stop |
+| Button | Scene controller with an event for each press, and a sensor for the temperature and humidity |
+| Repeater, energy meter, door and window contact, motion detector | Sensor: temperature, humidity, power, energy, voltage, current, contact and battery |
+| Routine | Switch that turns the routine on or off |
+
+- **Off** closes a valve for good and **boost** opens it for good, until another temperature or mode is chosen. **Heat**
+  brings a closed valve back to the temperature of its schedule.
+- In holiday and summer mode a radiator control cannot be controlled, and neither can a radiator control or plug that
+  is locked for apps in the box.
+- The box knows only when a button was pressed last. A press arrives up to 30 seconds late, and several in that time are
+  one.
+- A lamp that cannot show every colour gets the nearest one of those it has.
+- Every detector is a contact, because the box does not say what it detects.
+
+Not ported: templates, the next change of a schedule, the time until which a boost or an open window lasts, starting the
+open window mode, error codes, the alarm of a blind, the offset of a temperature and the version of the firmware.

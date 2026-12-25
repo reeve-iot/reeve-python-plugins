@@ -10,6 +10,7 @@ integrations and keep the device library of the integration they come from.
 | [`wiz`](plugins/wiz/README.md) | WiZ lights, plugs and fans | 3.14 or later |
 | [`homewizard`](plugins/homewizard/README.md) | HomeWizard energy, water and battery meters and Energy Sockets | 3.14, 3.15 |
 | [`webostv`](plugins/webostv/README.md) | LG TVs with webOS | 3.14 and 3.15 |
+| [`fritzbox`](plugins/fritzbox/README.md) | The smart home devices of a FRITZ!Box: radiator controls, plugs, lamps, blinds, buttons and sensors | 3.14 and 3.15 |
 
 A plugin runs in a plugin pool whose setting Python gives it a version the plugin accepts. Every plugin has versions of
 its own, listed in the [changelog](CHANGELOG.md).

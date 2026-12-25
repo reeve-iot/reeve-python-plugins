@@ -10,3 +10,4 @@ plugins/wled: homeassistant/components/wled
 plugins/wiz: homeassistant/components/wiz
 plugins/homewizard: homeassistant/components/homewizard
 plugins/webostv: homeassistant/components/webostv
+plugins/fritzbox: homeassistant/components/fritzbox
