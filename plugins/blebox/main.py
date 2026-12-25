@@ -3,6 +3,7 @@ import asyncio
 import aiohttp
 import reeve
 from blebox_uniapi.box import Box
+from blebox_uniapi.error import ConnectionError as NoAnswer
 from blebox_uniapi.error import Error, UnauthorizedRequest
 from blebox_uniapi.session import ApiHost
 from reeve.polling import PollingPlugin
@@ -30,6 +31,8 @@ class BleBox(PollingPlugin):
             )
         except UnauthorizedRequest as error:
             raise reeve.PluginError(f"The BleBox device at {host} refused the user name or the password.") from error
+        except NoAnswer as error:
+            raise reeve.PluginError(f"No BleBox device answers at {host}.") from error
         except Error as error:
             raise reeve.PluginError(f"The BleBox device at {host} cannot be used: {error}") from error
         except (KeyError, TypeError, ValueError) as error:
@@ -39,8 +42,10 @@ class BleBox(PollingPlugin):
     async def refresh(self) -> None:
         try:
             await self.box.async_update_data()
+        except NoAnswer as error:
+            raise reeve.PluginError(f"{self.box.name} does not answer.") from error
         except Error as error:
-            raise reeve.PluginError(f"{self.box.name} does not answer: {error}") from error
+            raise reeve.PluginError(f"{self.box.name} cannot be read: {error}") from error
 
 
 if __name__ == "__main__":

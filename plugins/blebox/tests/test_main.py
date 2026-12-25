@@ -25,7 +25,7 @@ class BleBoxTests(unittest.IsolatedAsyncioTestCase):
     async def test_nothing_at_the_address_fails_the_start(self) -> None:
         await self.product.close()
 
-        with self.assertRaisesRegex(reeve.PluginError, "The BleBox device at 127.0.0.1 cannot be used"):
+        with self.assertRaisesRegex(reeve.PluginError, r"^No BleBox device answers at 127\.0\.0\.1\.$"):
             await self.start()
 
     async def test_a_device_of_another_maker_fails_the_start(self) -> None:
@@ -53,6 +53,6 @@ class BleBoxTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(away)
         self.assertEqual(health["status"], "Degraded")
-        self.assertIn("Dimmer does not answer", health["message"])
+        self.assertEqual(health["message"], "Dimmer does not answer.")
         self.assertTrue(self.reeve.online["c-light1"])
         self.assertEqual((await self.box.call("health.get"))["status"], "Healthy")
