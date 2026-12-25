@@ -45,7 +45,7 @@ def test_a_change_to_one_plugin_checks_that_plugin_only(root: Path) -> None:
         (["plugins/deleted/main.py", "NOTICE", "renovate.json"], []),
         (["plugins/lamp/main.py", "ruff.toml"], ["lamp", "meter"]),
         ([".github/workflows/ci.yml"], ["lamp", "meter"]),
-        (["tools/sdk-packages.sh"], ["lamp", "meter"]),
+        (["tools/plugins.py"], ["lamp", "meter"]),
         (["notices/some-package.txt"], ["lamp", "meter"]),
     ],
 )

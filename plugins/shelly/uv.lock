@@ -470,8 +470,11 @@ wheels = [
 
 [[package]]
 name = "reeve-plugin"
-version = "1.14.1"
-source = { git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=4e6c5989237a36906c0aad2dff129625685b7542#4e6c5989237a36906c0aad2dff129625685b7542" }
+version = "1.15.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/37/d7720ea04297ea9884912a768bad55d786dee4398cdc46d89df28cbc3ba3/reeve_plugin-1.15.0-py3-none-any.whl", hash = "sha256:64a168ea775d99e4e5a18e6fb41ff52a4baa93cb10007b766cfdf6f3be49935e", size = 96084, upload-time = "2026-12-25T21:25:05.579Z" },
+]
 
 [[package]]
 name = "ruff"
@@ -512,7 +515,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aioshelly", specifier = "==14.9.0" },
-    { name = "reeve-plugin", git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=4e6c5989237a36906c0aad2dff129625685b7542" },
+    { name = "reeve-plugin", specifier = "==1.15.0" },
 ]
 
 [package.metadata.requires-dev]

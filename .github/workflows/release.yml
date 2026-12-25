@@ -16,7 +16,7 @@ env:
   DOTNET_NOLOGO: "1"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_VERSION: 11.0.x
-  PLUGINDEV_VERSION: 1.15.0
+  SDK_VERSION: 1.15.0
   UV_VERSION: 0.14.0
 
 jobs:
@@ -84,14 +84,10 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: sdk-packages
-          path: sdk
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
           name: build-${{ needs.plan.outputs.plugin }}
           path: build
       - name: Install the Reeve plugin tool
-        run: dotnet tool install Reeve.PluginDev --version "$PLUGINDEV_VERSION" --source "$GITHUB_WORKSPACE/sdk" --tool-path "$RUNNER_TEMP/reeve-tools"
+        run: dotnet tool install Reeve.PluginDev --version "$SDK_VERSION" --tool-path "$RUNNER_TEMP/reeve-tools"
       - name: Pack and sign the plugin
         env:
           REEVE_PLUGIN_SIGNING_KEY: ${{ secrets.REEVE_PLUGIN_SIGNING_KEY }}

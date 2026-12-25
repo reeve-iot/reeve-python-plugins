@@ -23,7 +23,7 @@ env:
   DOTNET_NOLOGO: "1"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_VERSION: 11.0.x
-  PLUGINDEV_VERSION: 1.15.0
+  SDK_VERSION: 1.15.0
   UV_VERSION: 0.14.0
 
 jobs:
@@ -74,40 +74,10 @@ jobs:
       - run: uv run --locked pyright
       - run: uv run --locked pytest
 
-  sdk:
-    name: Build the SDK packages
-    needs: plan
-    if: needs.plan.outputs.plugins != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.UV_VERSION }}
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-      - name: Install the compiler for arm64
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-      - run: tools/sdk-packages.sh sdk
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sdk-packages
-          path: |
-            sdk/*.whl
-            sdk/*.nupkg
-          if-no-files-found: error
-          retention-days: 7
-
   check:
     name: Check ${{ matrix.plugin }}
-    needs: [plan, sdk]
+    needs: plan
+    if: needs.plan.outputs.plugins != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -129,10 +99,6 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: sdk-packages
-          path: sdk
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked pyright
@@ -146,9 +112,9 @@ jobs:
             echo "::endgroup::"
           done
       - name: Build for both platforms
-        run: uvx --from ../../sdk/reeve_plugin_dev-*.whl reeve-python build --out ../../build
+        run: uvx --from "reeve-plugin-dev==$SDK_VERSION" reeve-python build --out ../../build
       - name: Install the Reeve plugin tool
-        run: dotnet tool install Reeve.PluginDev --version "$PLUGINDEV_VERSION" --source "$GITHUB_WORKSPACE/sdk" --tool-path "$RUNNER_TEMP/reeve-tools"
+        run: dotnet tool install Reeve.PluginDev --version "$SDK_VERSION" --tool-path "$RUNNER_TEMP/reeve-tools"
       - name: Pack without a signature and validate
         run: |
           set -euo pipefail
@@ -174,7 +140,7 @@ jobs:
 
   result:
     name: Result
-    needs: [plan, tools, sdk, check]
+    needs: [plan, tools, check]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
