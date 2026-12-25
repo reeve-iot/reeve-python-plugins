@@ -1,0 +1,30 @@
+{
+  "pluginTypeId": "wled",
+  "displayName": "WLED",
+  "description": "Control LED strips and lamps that run WLED directly over your home network: colours, white, effects and segments.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "versions": [ "3.14", "3.15" ] },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "WLED",
+      "description": "Controls one WLED device over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The IP address or name of the device. Example: 192.0.2.20", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": "mdns", "criteria": { "serviceType": "_wled._tcp.local" }, "prefill": { "host": "$candidate.metadata.host" } }
+      ],
+      "requestedPermissions": [],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": false
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}

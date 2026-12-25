@@ -14,3 +14,11 @@ yet is under `## <plugin> Unreleased`.
 - The plugin for BleBox devices: switches, covers with position and tilt, lights (on, off and brightness), sensors, leak
   and window sensors, over the local network. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with
   Python 3.14 or later.
+
+## wled Unreleased
+
+### Added
+
+- The plugin for LED strips and lamps with WLED 0.14 or later: power, brightness, colours, white, colour temperature,
+  effects, transitions and segments, and temperature and humidity sensors at the device, over the local network. Changes
+  at the device show at once. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
