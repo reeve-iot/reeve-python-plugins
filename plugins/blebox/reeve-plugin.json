@@ -1,0 +1,30 @@
+{
+  "pluginTypeId": "blebox",
+  "displayName": "BleBox",
+  "description": "Control BleBox switches, covers, lights and sensors directly over your home network, without the cloud.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.14.1",
+  "permissions": [],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "BleBox",
+      "description": "Controls one BleBox device over the local network.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The IP address or name of the device. Example: 192.0.2.20", "options": null },
+        { "name": "port", "label": "Port", "type": "Integer", "required": false, "sensitive": false, "defaultValue": "80", "description": null, "options": null },
+        { "name": "username", "label": "User name", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "Only for a device that asks for one.", "options": null },
+        { "name": "password", "label": "Password", "type": "Password", "required": false, "sensitive": true, "defaultValue": null, "description": null, "options": null }
+      ],
+      "discoveryMatchers": [],
+      "requestedPermissions": [],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": false
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}

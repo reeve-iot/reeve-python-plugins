@@ -1,0 +1,8 @@
+Python plugins for Reeve
+
+The plugins in this repository are derived from integrations of Home Assistant Core
+(https://github.com/home-assistant/core), licensed under the Apache License, Version 2.0.
+They were changed to run in Reeve: the entities of Home Assistant became devices of Reeve.
+This project is not affiliated with or endorsed by Home Assistant.
+
+plugins/blebox: homeassistant/components/blebox
