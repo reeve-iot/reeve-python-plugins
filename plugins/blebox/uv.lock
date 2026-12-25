@@ -151,7 +151,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "blebox-uniapi", specifier = "==2.5.10" },
-    { name = "reeve-plugin", git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=da5ddf34b5d178498e65a99430a43fb1b0033da1" },
+    { name = "reeve-plugin", git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=e242dcc35541badca77c8d764bc5956d0ec74105" },
 ]
 
 [package.metadata.requires-dev]
@@ -491,7 +491,7 @@ wheels = [
 [[package]]
 name = "reeve-plugin"
 version = "1.14.1"
-source = { git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=da5ddf34b5d178498e65a99430a43fb1b0033da1#da5ddf34b5d178498e65a99430a43fb1b0033da1" }
+source = { git = "https://github.com/reeve-iot/reeve-sdk?subdirectory=languages%2Fpython&rev=e242dcc35541badca77c8d764bc5956d0ec74105#e242dcc35541badca77c8d764bc5956d0ec74105" }
 
 [[package]]
 name = "ruff"
