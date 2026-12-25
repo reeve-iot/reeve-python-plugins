@@ -1,0 +1,25 @@
+[project]
+name = "blebox"
+version = "0"
+requires-python = ">=3.14"
+dependencies = ["blebox-uniapi==2.5.10", "reeve-plugin"]
+
+[dependency-groups]
+dev = ["pyright", "pytest>=9", "ruff"]
+
+[tool.reeve]
+build-from-source = ["reeve-plugin"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "da5ddf34b5d178498e65a99430a43fb1b0033da1", subdirectory = "languages/python" }
+
+[tool.pytest]
+filterwarnings = ["error"]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.pyright]
+typeCheckingMode = "standard"

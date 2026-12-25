@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import re
+from typing import Any
 
 TRAVEL_SECONDS = 2
 MOVING_DOWN, MOVING_UP, STOPPED, CLOSED, OPEN = range(5)
@@ -11,13 +12,13 @@ class Product:
     type = ""
     product = ""
     api_level = ""
+    server: asyncio.Server
 
     def __init__(self, name, identity, login=None):
         self.name = name
         self.identity = identity
         self.login = login
         self.requests = []
-        self.server = None
         self.port = None
 
     async def listen(self, port=0):
@@ -29,7 +30,7 @@ class Product:
         self.server.close_clients()
         await self.server.wait_closed()
 
-    def answer(self, method, path, body):
+    def answer(self, method, path, body) -> dict[str, Any] | None:
         return None
 
     def _device(self):
@@ -67,12 +68,10 @@ class Product:
                 body = (await reader.readexactly(int(headers.get("content-length", 0)))).decode()
                 status, content = self._reply(method, path, body, headers.get("authorization"))
                 payload = json.dumps(content).encode()
-                writer.write(
-                    f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\n\r\n".encode()
-                    + payload
-                )
+                head = f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\n\r\n"
+                writer.write(head.encode() + payload)
                 await writer.drain()
-        except (asyncio.IncompleteReadError, ConnectionError):
+        except asyncio.IncompleteReadError, ConnectionError:
             pass
         finally:
             writer.close()
@@ -85,7 +84,7 @@ class ShutterBox(Product):
     tilt = 100
     state = CLOSED
 
-    def answer(self, method, path, body):
+    def answer(self, method, path, body) -> dict[str, Any] | None:
         if path in ("/api/shutter/state", "/api/shutter/extended/state"):
             return self._shutter(path.endswith("extended/state"))
         if path == "/s/u":
@@ -114,7 +113,12 @@ class ShutterBox(Product):
 
     def _shutter(self, extended):
         position = {"position": self.position, "tilt": self.tilt}
-        shutter = {"state": self.state, "currentPos": position, "desiredPos": position, "favPos": {"position": 50, "tilt": 0}}
+        shutter = {
+            "state": self.state,
+            "currentPos": position,
+            "desiredPos": position,
+            "favPos": {"position": 50, "tilt": 0},
+        }
         if extended:
             shutter |= {"controlType": 3, "calibrationParameters": {"isCalibrated": 1, "maxTiltTimeMs": 1500}}
         return {"shutter": shutter}
@@ -128,7 +132,7 @@ class SwitchBoxD(Product):
         super().__init__(*arguments, **options)
         self.relays = [0, 1]
 
-    def answer(self, method, path, body):
+    def answer(self, method, path, body) -> dict[str, Any] | None:
         if path == "/state/extended":
             return self._relays() | {
                 "powerMeasuring": {"enabled": 1, "powerConsumption": [{"periodS": 3600, "value": 0.137}]},
@@ -143,7 +147,7 @@ class SwitchBoxD(Product):
         return {
             "relays": [
                 {"relay": relay, "state": state, "stateAfterRestart": 0, "name": name}
-                for relay, (state, name) in enumerate(zip(self.relays, ("Kitchen", "Hall")))
+                for relay, (state, name) in enumerate(zip(self.relays, ("Kitchen", "Hall"), strict=True))
             ]
         }
 
@@ -153,7 +157,7 @@ class DimmerBox(Product):
     api_level = "20170829"
     brightness = 0
 
-    def answer(self, method, path, body):
+    def answer(self, method, path, body) -> dict[str, Any] | None:
         if (method, path) == ("POST", "/api/dimmer/set"):
             self.brightness = json.loads(body)["dimmer"]["desiredBrightness"]
         elif path != "/api/dimmer/state":
@@ -175,7 +179,7 @@ class LightBox(Product):
     api_level = "20200229"
     color = "00ff8000"
 
-    def answer(self, method, path, body):
+    def answer(self, method, path, body) -> dict[str, Any] | None:
         if (method, path) == ("POST", "/api/rgbw/set"):
             self.color = json.loads(body)["rgbw"]["desiredColor"]
         elif path not in ("/api/rgbw/state", "/api/rgbw/extended/state"):
@@ -207,5 +211,5 @@ class MultiSensor(Product):
             {"id": 3, "type": "temperature", "value": 0, "trend": 0, "state": 3, "name": "Broken probe"},
         ]
 
-    def answer(self, method, path, body):
+    def answer(self, method, path, body) -> dict[str, Any] | None:
         return {"multiSensor": {"sensors": self.sensors}} if path in ("/state", "/state/extended") else None

@@ -3,28 +3,17 @@
 Plugins for [Reeve](https://github.com/reeve-iot/reeve) that are written in Python. Most are ports of Home Assistant
 integrations and keep the device library of the integration they come from.
 
-| Plugin | Ported | Not ported |
+| Plugin | Controls | Python |
 |---|---|---|
-| `blebox` | Switches, covers with position and tilt, lights (on, off, brightness), sensors, leak and window sensors | Light colours and effects, climate, buttons, firmware updates |
+| [`blebox`](plugins/blebox/README.md) | BleBox switches, covers, lights and sensors | 3.14 or later |
 
-A plugin runs in a pool whose setting Python gives it a version that its `reeve-python.json` accepts.
+A plugin runs in a plugin pool whose setting Python gives it a version the plugin accepts. Every plugin has versions of
+its own, listed in the [changelog](CHANGELOG.md).
 
-## How a port is made
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test a plugin, how an integration is ported and how a release is
+made.
 
-1. Pin the device library of the integration's `manifest.json`, and every package it needs, in `packages.lock.json`, each
-   with the address and the SHA-256 of its pure Python wheel. Such a build fits every platform.
-2. Translate the entity descriptions into `devices.py`: keys and units become members of a Reeve device.
-3. Join the entities of one physical device into as few Reeve devices as its use needs. This step is a decision, not a
-   translation.
-4. Turn the coordinator's interval into the polling loop of `main.py`, and the config flow into the fields of
-   `reeve-plugin.json`.
+## Licence
 
-## Build and test
-
-```bash
-python3 tools/build.py blebox --sdk ../reeve-sdk --launcher <directory of build-launcher.sh> --out build
-PYTHONPATH=build/blebox/linux-x64/packages python3 -m unittest discover -s plugins/blebox/tests
-```
-
-`tools/build.py` downloads the wheels of `packages.lock.json` from PyPI, checks their hashes and unpacks them into the build.
-The tests use those packages and simulated devices.
+Apache-2.0. [NOTICE](NOTICE) names the integration each port is derived from. The package of a plugin contains
+`THIRD-PARTY-NOTICES.txt` with the licences of the libraries in it.

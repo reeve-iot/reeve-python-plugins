@@ -1,0 +1,183 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      plugin:
+        description: The only plugin to check
+        type: string
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_VERSION: 11.0.x
+  PLUGINDEV_VERSION: 1.15.0
+  UV_VERSION: 0.14.0
+
+jobs:
+  plan:
+    name: Find the plugins to check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      plugins: ${{ steps.plan.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - id: plan
+        name: Compare with the base
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          PLUGIN: ${{ inputs.plugin }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PLUGIN" ]; then
+            plugins="$(jq -nc --arg plugin "$PLUGIN" '[$plugin]')"
+          else
+            plugins="$(uv run --project tools --locked --no-dev tools/plugins.py changed --base "$BASE")"
+          fi
+          echo "plugins=$plugins" | tee -a "$GITHUB_OUTPUT"
+
+  tools:
+    name: Check the tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked pyright
+      - run: uv run --locked pytest
+
+  sdk:
+    name: Build the SDK packages
+    needs: plan
+    if: needs.plan.outputs.plugins != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: Install the compiler for arm64
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+      - run: tools/sdk-packages.sh sdk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-packages
+          path: |
+            sdk/*.whl
+            sdk/*.nupkg
+          if-no-files-found: error
+          retention-days: 7
+
+  check:
+    name: Check ${{ matrix.plugin }}
+    needs: [plan, sdk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.plan.outputs.plugins) }}
+    env:
+      PLUGIN: ${{ matrix.plugin }}
+    defaults:
+      run:
+        working-directory: plugins/${{ matrix.plugin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-packages
+          path: sdk
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked pyright
+      - name: Test on every Python the plugin accepts
+        run: |
+          set -euo pipefail
+          pythons="$(uv run --project ../../tools --locked --no-dev ../../tools/plugins.py pythons "$PLUGIN")"
+          for python in $pythons; do
+            echo "::group::Python $python"
+            uv run --locked --isolated --python "$python" pytest
+            echo "::endgroup::"
+          done
+      - name: Build for both platforms
+        run: uvx --from ../../sdk/reeve_plugin_dev-*.whl reeve-python build --out ../../build
+      - name: Install the Reeve plugin tool
+        run: dotnet tool install Reeve.PluginDev --version "$PLUGINDEV_VERSION" --source "$GITHUB_WORKSPACE/sdk" --tool-path "$RUNNER_TEMP/reeve-tools"
+      - name: Pack without a signature and validate
+        run: |
+          set -euo pipefail
+          jq -e '.pluginTypeId == env.PLUGIN' reeve-plugin.json > /dev/null \
+            || { echo "::error::The pluginTypeId in reeve-plugin.json is not the name of the directory."; exit 1; }
+          "$RUNNER_TEMP/reeve-tools/reeve-plugindev" pack \
+            --build linux-x64=../../build/linux-x64 \
+            --build linux-arm64=../../build/linux-arm64 \
+            --out "$RUNNER_TEMP/pack-out" \
+            --version 0.0.0-ci \
+            --unsigned
+          "$RUNNER_TEMP/reeve-tools/reeve-plugindev" validate \
+            --manifest "$RUNNER_TEMP/pack-out/reeve-plugin.json" \
+            --build linux-x64="$RUNNER_TEMP/pack-out/linux-x64" \
+            --build linux-arm64="$RUNNER_TEMP/pack-out/linux-arm64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.plugin }}
+          path: build
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  result:
+    name: Result
+    needs: [plan, tools, sdk, check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

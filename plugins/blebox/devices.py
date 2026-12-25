@@ -1,4 +1,6 @@
 import re
+from collections.abc import Mapping
+from typing import Any
 
 NO_ID = "00000000-0000-0000-0000-000000000000"
 
@@ -65,10 +67,21 @@ class Device:
         self.source_id = f"{box.unique_id}-{part}"
         self.name = name
 
-    def described(self):
-        return {"deviceKind": self.kind.lower(), "sourceId": self.source_id, "friendlyName": self.name, **self.abilities()}
+    def abilities(self) -> dict[str, Any]:
+        raise NotImplementedError
 
-    def state(self):
+    def values(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def described(self) -> Any:
+        return {
+            "deviceKind": self.kind.lower(),
+            "sourceId": self.source_id,
+            "friendlyName": self.name,
+            **self.abilities(),
+        }
+
+    def state(self) -> Any:
         values = {key: value for key, value in self.values().items() if value is not None}
         return {
             "type": self.kind,
@@ -79,7 +92,7 @@ class Device:
             **values,
         }
 
-    async def command(self, values):
+    async def command(self, values: Mapping[str, Any]) -> None:
         raise Unsupported(f"{self.name} takes no commands")
 
 
@@ -106,7 +119,7 @@ class Switch(Device):
             ]
         }
 
-    async def command(self, values):
+    async def command(self, values: Mapping[str, Any]) -> None:
         for key, value in values.items():
             channel = re.fullmatch(r"switch\.channels\[(\d+)\]\.isOn", key)
             if channel is None or int(channel[1]) >= len(self.switches):
@@ -129,7 +142,9 @@ class Light(Device):
     def abilities(self):
         abilities = {"state": _toggle("on", "Power", True)}
         if self.light.brightness is not None:
-            abilities["brightness"] = _number("brightness", "Brightness", True, minValue=0, maxValue=100, unit="percent")
+            abilities["brightness"] = _number(
+                "brightness", "Brightness", True, minValue=0, maxValue=100, unit="percent"
+            )
         return abilities
 
     def values(self):
@@ -139,7 +154,7 @@ class Light(Device):
             "brightness": None if brightness is None else round(brightness * 100 / 255),
         }
 
-    async def command(self, values):
+    async def command(self, values: Mapping[str, Any]) -> None:
         if unknown := values.keys() - {"light.isOn", "light.brightness"}:
             raise Unsupported(f"{', '.join(sorted(unknown))} cannot be set on {self.name}")
         percent = values.get("light.brightness")
@@ -167,8 +182,15 @@ class Cover(Device):
     def abilities(self):
         states = ["open", "close"] + (["stop"] if self.cover.has_stop else [])
         abilities = {
-            "position": _number("position", "Position", bool(self.cover.is_slider), minValue=0, maxValue=100, unit="percent"),
-            "stateControl": {"stateKey": "state", "displayName": "State", "isControllable": True, "allowedValues": states},
+            "position": _number(
+                "position", "Position", bool(self.cover.is_slider), minValue=0, maxValue=100, unit="percent"
+            ),
+            "stateControl": {
+                "stateKey": "state",
+                "displayName": "State",
+                "isControllable": True,
+                "allowedValues": states,
+            },
         }
         if self.cover.has_tilt and self.cover.is_calibrated:
             abilities["tiltPercent"] = _number("tilt", "Tilt", True, minValue=0, maxValue=100, unit="percent")
@@ -182,10 +204,10 @@ class Cover(Device):
             "state": None if state is None else COVER_STATES.get(state, "open"),
             "moving": state in (MOVING_DOWN, MOVING_UP),
             "tiltPercent": 100 - cover.tilt_current if cover.has_tilt and cover.tilt_current is not None else None,
-            "deviceClass": COVER_CLASSES.get(getattr(cover.cover_type, "name", None)),
+            "deviceClass": COVER_CLASSES.get(getattr(cover.cover_type, "name", "")),
         }
 
-    async def command(self, values):
+    async def command(self, values: Mapping[str, Any]) -> None:
         for key, value in values.items():
             if key == "cover.position" and self.cover.is_slider:
                 await self.cover.async_set_position(100 - round(value))
