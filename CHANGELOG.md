@@ -55,14 +55,6 @@ yet is under `## <plugin> Unreleased`.
   colour temperature, blinds, buttons, sensors, groups and routines, over the local network. It needs a Reeve host with
   SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
 
-## androidtv-remote Unreleased
-
-### Added
-
-- The plugin for TVs and streaming players with Android TV or Google TV: power, volume, mute, the current app, starting
-  apps and playback, over the local network. A TV is paired with a code on its screen, and changes at the TV show at
-  once. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
-
 ## hue Unreleased
 
 ### Added
