@@ -15,6 +15,7 @@ plugins/<plugin>/          one plugin; the directory has the name of its pluginT
   port.json                what it was ported from
   tests/                   its tests and the simulator of its devices
   README.md                what it does, what is ported and what is not
+notices/                   licence texts that packages leave out, one file for each package
 tools/                     what the workflows run
 ruff.toml                  the rules of ruff for all of them
 ```
@@ -58,9 +59,9 @@ run `uv lock` in the directory of each plugin.
 ## What CI checks
 
 `.github/workflows/ci.yml` checks the plugins a change touches: `ruff`, `pyright`, the tests on every Python, the build for
-both platforms, the package. A change to anything the plugins share, such as `ruff.toml`, `tools/` or a workflow, checks all
-of them, and so does a run started by hand. The Markdown files in the root, `LICENSE`, `NOTICE`, `renovate.json` and
-`.gitignore` check none.
+both platforms, the package. A change to anything the plugins share, such as `ruff.toml`, `notices/`, `tools/` or a
+workflow, checks all of them, and so does a run started by hand. The Markdown files in the root, `LICENSE`, `NOTICE`,
+`renovate.json` and `.gitignore` check none.
 
 ## Porting an integration
 
@@ -94,11 +95,16 @@ hints, the plugin turns off the four rules that report it, as `blebox` does.
 | Licence of a package in the lock | |
 |---|---|
 | MIT, BSD, Apache-2.0, PSF and other permissive ones | Allowed |
-| MPL-2.0, LGPL | Allowed when the package is shipped unchanged |
+| MPL-2.0, LGPL | Allowed when the package is shipped with its source unchanged |
 | GPL | Not allowed. The integration cannot be ported here, and nothing is copied or translated from the library |
 | None stated | Look it up in the repository of the package before you go on |
 
 The build tool writes the licence texts and the addresses of the sources into the package.
+
+A compiled package often contains other libraries, and the table applies to them too. Read what `THIRD-PARTY-NOTICES.txt`
+of the build says about each compiled package, put a licence text that is missing into `notices/<package>.txt`, and name
+that file under `[tool.reeve.notices]` in `pyproject.toml` of every plugin with the package. Look again when the package
+moves to another version.
 
 ### Following Home Assistant
 
