@@ -11,3 +11,4 @@ plugins/wiz: homeassistant/components/wiz
 plugins/homewizard: homeassistant/components/homewizard
 plugins/webostv: homeassistant/components/webostv
 plugins/fritzbox: homeassistant/components/fritzbox
+plugins/androidtv-remote: homeassistant/components/androidtv_remote
