@@ -38,3 +38,11 @@ yet is under `## <plugin> Unreleased`.
 - The plugin for HomeWizard devices: P1 meter with the gas, water and heat meters behind it, kWh meter, Energy Socket,
   Watermeter and Plug-In Battery, over the local network. A device with API v2 is paired with its button. It needs a
   Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
+
+## webostv Unreleased
+
+### Added
+
+- The plugin for LG TVs with webOS: power, volume, mute, apps and inputs as sources, playback and the channel of live
+  TV, over the local network. Changes at the TV show at once. The TV is paired on its screen, and switching it on uses
+  Wake-on-LAN. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
