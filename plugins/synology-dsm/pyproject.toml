@@ -17,7 +17,7 @@ aiohttp = "../../notices/aiohttp.txt"
 package = false
 
 [tool.uv.sources]
-reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "36b5f86b56eb5de28fcc5a612b58f690746d8414", subdirectory = "languages/python" }
+reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "4e6c5989237a36906c0aad2dff129625685b7542", subdirectory = "languages/python" }
 
 [tool.pytest]
 filterwarnings = ["error"]

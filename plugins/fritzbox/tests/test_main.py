@@ -85,6 +85,8 @@ class SessionTests(MainTests):
 
                 await instance.stop()
                 self.assertEqual(box.sessions, [])
+                await self.reeve.advance(60)
+                self.assertEqual(box.sessions, [])
 
     async def test_an_expired_session_is_replaced(self) -> None:
         box = await self.listen()
