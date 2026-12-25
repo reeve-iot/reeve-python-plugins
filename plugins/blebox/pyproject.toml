@@ -14,7 +14,7 @@ build-from-source = ["reeve-plugin"]
 package = false
 
 [tool.uv.sources]
-reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "e242dcc35541badca77c8d764bc5956d0ec74105", subdirectory = "languages/python" }
+reeve-plugin = { git = "https://github.com/reeve-iot/reeve-sdk", rev = "2712aa592d531700996f344f995317e9a98ef2d8", subdirectory = "languages/python" }
 
 [tool.pytest]
 filterwarnings = ["error"]
@@ -22,4 +22,8 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.pyright]
-typeCheckingMode = "standard"
+typeCheckingMode = "strict"
+reportMissingTypeStubs = false
+reportUnknownArgumentType = false
+reportUnknownMemberType = false
+reportUnknownVariableType = false

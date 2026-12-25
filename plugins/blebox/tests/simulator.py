@@ -14,26 +14,27 @@ class Product:
     api_level = ""
     server: asyncio.Server
 
-    def __init__(self, name, identity, login=None):
+    def __init__(self, name: str, identity: str, login: str | None = None) -> None:
         self.name = name
         self.identity = identity
         self.login = login
-        self.requests = []
-        self.port = None
+        self.commands: list[str] = []
+        self.port = 0
 
-    async def listen(self, port=0):
-        self.server = await asyncio.start_server(self._serve, "127.0.0.1", self.port or port)
+    async def listen(self) -> None:
+        """Answers at a free port, and after `close` at the same one again."""
+        self.server = await asyncio.start_server(self._serve, "127.0.0.1", self.port)
         self.port = self.server.sockets[0].getsockname()[1]
 
-    async def close(self):
+    async def close(self) -> None:
         self.server.close()
         self.server.close_clients()
         await self.server.wait_closed()
 
-    def answer(self, method, path, body) -> dict[str, Any] | None:
+    def answer(self, method: str, path: str, body: str) -> dict[str, Any] | None:
         return None
 
-    def _device(self):
+    def _device(self) -> dict[str, Any]:
         return {
             "device": {
                 "deviceName": self.name,
@@ -47,16 +48,17 @@ class Product:
             }
         }
 
-    def _reply(self, method, path, body, authorization):
+    def _reply(self, method: str, path: str, body: str, authorization: str | None) -> tuple[str, dict[str, Any]]:
         if self.login is not None and authorization != "Basic " + base64.b64encode(self.login.encode()).decode():
             return "401 Unauthorized", {}
         if (method, path) == ("GET", "/api/device/state"):
             return "200 OK", self._device()
-        self.requests.append(f"{method} {path}" + (f" {body}" if body else ""))
+        if "state" not in path:
+            self.commands.append(f"{method} {path}" + (f" {body}" if body else ""))
         content = self.answer(method, path, body)
         return ("404 Not Found", {}) if content is None else ("200 OK", content)
 
-    async def _serve(self, reader, writer):
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             while True:
                 head = (await reader.readuntil(b"\r\n\r\n")).decode()
@@ -84,7 +86,7 @@ class ShutterBox(Product):
     tilt = 100
     state = CLOSED
 
-    def answer(self, method, path, body) -> dict[str, Any] | None:
+    def answer(self, method: str, path: str, body: str) -> dict[str, Any] | None:
         if path in ("/api/shutter/state", "/api/shutter/extended/state"):
             return self._shutter(path.endswith("extended/state"))
         if path == "/s/u":
@@ -101,19 +103,19 @@ class ShutterBox(Product):
             return None
         return self._shutter(False)
 
-    def _move(self, position):
+    def _move(self, position: int) -> None:
         if position != self.position:
             self.state = MOVING_UP if position < self.position else MOVING_DOWN
             self.position = position
             asyncio.get_running_loop().call_later(TRAVEL_SECONDS, self._arrive)
 
-    def _arrive(self):
+    def _arrive(self) -> None:
         if self.state != STOPPED:
             self.state = {0: OPEN, 100: CLOSED}.get(self.position, STOPPED)
 
-    def _shutter(self, extended):
+    def _shutter(self, extended: bool) -> dict[str, Any]:
         position = {"position": self.position, "tilt": self.tilt}
-        shutter = {
+        shutter: dict[str, Any] = {
             "state": self.state,
             "currentPos": position,
             "desiredPos": position,
@@ -128,11 +130,11 @@ class SwitchBoxD(Product):
     type = "switchBoxD"
     api_level = "20200831"
 
-    def __init__(self, *arguments, **options):
-        super().__init__(*arguments, **options)
+    def __init__(self, name: str, identity: str) -> None:
+        super().__init__(name, identity)
         self.relays = [0, 1]
 
-    def answer(self, method, path, body) -> dict[str, Any] | None:
+    def answer(self, method: str, path: str, body: str) -> dict[str, Any] | None:
         if path == "/state/extended":
             return self._relays() | {
                 "powerMeasuring": {"enabled": 1, "powerConsumption": [{"periodS": 3600, "value": 0.137}]},
@@ -143,7 +145,7 @@ class SwitchBoxD(Product):
             return self._relays()
         return None
 
-    def _relays(self):
+    def _relays(self) -> dict[str, Any]:
         return {
             "relays": [
                 {"relay": relay, "state": state, "stateAfterRestart": 0, "name": name}
@@ -157,7 +159,7 @@ class DimmerBox(Product):
     api_level = "20170829"
     brightness = 0
 
-    def answer(self, method, path, body) -> dict[str, Any] | None:
+    def answer(self, method: str, path: str, body: str) -> dict[str, Any] | None:
         if (method, path) == ("POST", "/api/dimmer/set"):
             self.brightness = json.loads(body)["dimmer"]["desiredBrightness"]
         elif path != "/api/dimmer/state":
@@ -179,7 +181,7 @@ class LightBox(Product):
     api_level = "20200229"
     color = "00ff8000"
 
-    def answer(self, method, path, body) -> dict[str, Any] | None:
+    def answer(self, method: str, path: str, body: str) -> dict[str, Any] | None:
         if (method, path) == ("POST", "/api/rgbw/set"):
             self.color = json.loads(body)["rgbw"]["desiredColor"]
         elif path not in ("/api/rgbw/state", "/api/rgbw/extended/state"):
@@ -197,19 +199,32 @@ class LightBox(Product):
         }
 
 
+class GateBox(Product):
+    type = "gateBox"
+    api_level = "20200831"
+    position = 0
+
+    def answer(self, method: str, path: str, body: str) -> dict[str, Any] | None:
+        if path == "/s/p":
+            self.position = 0 if self.position == 100 else 100
+        elif path == "/s/s":
+            self.position = 50
+        elif path != "/state/extended":
+            return None
+        return {"gate": {"currentPos": self.position, "openCloseMode": 0, "gateType": 1, "extraButtonType": 1}}
+
+
 class MultiSensor(Product):
     type = "multiSensor"
-    product = "floodSensor"
-    api_level = "20220114"
+    api_level = "20230606"
+    broken = 3
 
-    def __init__(self, *arguments, **options):
-        super().__init__(*arguments, **options)
-        self.sensors = [
-            {"id": 0, "type": "temperature", "value": 2187, "trend": 1, "state": 2, "name": "Air"},
-            {"id": 1, "type": "humidity", "value": 4615, "trend": 0, "state": 2, "name": "Air"},
-            {"id": 2, "type": "flood", "value": 0, "trend": 0, "state": 2, "name": "Floor"},
-            {"id": 3, "type": "temperature", "value": 0, "trend": 0, "state": 3, "name": "Broken probe"},
+    def __init__(self, name: str, identity: str, *readings: tuple[str, int]) -> None:
+        super().__init__(name, identity)
+        self.sensors: list[dict[str, Any]] = [
+            {"id": number, "type": kind, "value": value, "trend": 0, "state": 2, "name": ""}
+            for number, (kind, value) in enumerate(readings)
         ]
 
-    def answer(self, method, path, body) -> dict[str, Any] | None:
+    def answer(self, method: str, path: str, body: str) -> dict[str, Any] | None:
         return {"multiSensor": {"sensors": self.sensors}} if path in ("/state", "/state/extended") else None

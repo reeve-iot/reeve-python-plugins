@@ -86,7 +86,8 @@ A port is written anew on the device library of the integration. It contains no 
 
 A plugin whose packages are all pure Python, or built for the stable ABI, says `"python": { "minimum": "3.14" }`. One with a
 package built for each version lists the versions, `"python": { "versions": ["3.14", "3.15"] }`. `requires-python` in
-`pyproject.toml` says the same. `pyright` runs in strict mode in a new plugin.
+`pyproject.toml` says the same. `pyright` runs in strict mode. When the library has no type
+hints, the plugin turns off the four rules that report it, as `blebox` does.
 
 ### Licences
 
