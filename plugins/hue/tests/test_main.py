@@ -7,6 +7,7 @@ from typing import Any
 from unittest import mock
 
 import reeve
+from aiohue.v2.controllers import events
 from reeve.testing import Harness, Instance
 
 import connection
@@ -341,6 +342,27 @@ class ConnectionTests(MainTests):
 
         with self.assertRaisesRegex(reeve.PluginError, "does not report its changes"):
             await self.start(self.configuration(bridge))
+
+    async def test_the_stream_stays_open_while_nothing_changes(self) -> None:
+        bridge = await self.listen()
+        with mock.patch.multiple(events, KEEPALIVE_INTERVAL=0.05, CONNECTION_TIMEOUT=0.5):
+            await self.start(self.configuration(bridge))
+            await asyncio.sleep(1.5)
+
+        self.assertFalse(self.log.stream_ended.is_set())
+        self.assertEqual(bridge.streams, 1)
+        self.assertEqual(bridge.commands, [])
+
+    async def test_the_simulator_ends_the_stream_of_a_client_that_left(self) -> None:
+        bridge = await self.listen()
+        instance = await self.start(self.configuration(bridge))
+        before = bridge.streams
+
+        await instance.stop()
+
+        async with asyncio.timeout(5):
+            await bridge.stream_ended.wait()
+        self.assertEqual((before, bridge.streams), (1, 0))
 
     async def test_devices_come_and_go(self) -> None:
         bridge = await self.listen()

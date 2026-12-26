@@ -29,6 +29,7 @@ class Bridge:
         self.speaks.set()
         self.was_asked = asyncio.Event()
         self.has_stream = True
+        self.stream_ended = asyncio.Event()
         self.refusals = 0
         """How many of the next commands get the answer that the bridge has too much to do."""
         self.warning: str | None = None
@@ -68,9 +69,11 @@ class Bridge:
         application.router.add_get("/api/config", self._config)
         application.router.add_post("/api", self._pair)
         application.router.add_get("/clip/v2/resource", self._state)
+        application.router.add_post("/clip/v2/resource/geofence_client", self._add_geofence_client)
+        application.router.add_put("/clip/v2/resource/geofence_client/{id}", self._rename_geofence_client)
         application.router.add_put("/clip/v2/resource/{type}/{id:.+}", self._command)
         application.router.add_get("/eventstream/clip/v2", self._events)
-        self._runner = web.AppRunner(application, shutdown_timeout=0.1)
+        self._runner = web.AppRunner(application, handler_cancellation=True, shutdown_timeout=0.1)
         await self._runner.setup()
         site = web.TCPSite(self._runner, "127.0.0.1", self.port, ssl_context=self.context)
         await site.start()
@@ -145,6 +148,21 @@ class Bridge:
         errors = [] if self.warning is None else [{"description": self.warning}]
         return json_response({"errors": errors, "data": [{"rid": resource_id}]}, status=207 if errors else 200)
 
+    async def _add_geofence_client(self, request: Request) -> Response:
+        """The library adds one and renames it every minute: the event of that tells it that the stream still works."""
+        if (refusal := self._refuse(request)) is not None:
+            return refusal
+        client = {"id": secrets.token_hex(4), "type": "geofence_client", "name": (await request.json())["name"]}
+        self.add(client)
+        return json_response({"errors": [], "data": [{"rid": client["id"], "rtype": client["type"]}]}, status=201)
+
+    async def _rename_geofence_client(self, request: Request) -> Response:
+        if (refusal := self._refuse(request)) is not None:
+            return refusal
+        client_id = request.match_info["id"]
+        self.change(client_id, name=(await request.json())["name"])
+        return json_response({"errors": [], "data": [{"rid": client_id, "rtype": "geofence_client"}]})
+
     def _obey(self, resource_id: str, body: dict[str, Any]) -> None:
         body.pop("dynamics", None)
         if "recall" in body:
@@ -175,6 +193,7 @@ class Bridge:
                 await response.write(message)
         finally:
             self._streams.discard(stream)
+            self.stream_ended.set()
         return response
 
 
