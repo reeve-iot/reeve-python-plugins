@@ -82,13 +82,13 @@ class HomeWizard(PollingPlugin):
             try:
                 token = await pair(address, _user(request["flowId"]))
             except reeve.PluginError as error:
-                return flows.next_step(_button(error.message))
+                return flows.next_step(_button(error.message, allow_back=True))
             return flows.finish({"host": address, "token": token})
         address, configured = request["answers"]["host"], before.get(CONFIGURED, {})
         if await has_v2_api(address):
             if "token" in configured:
                 return flows.finish({"host": address, "token": configured["token"]})
-            return flows.next_step(_button())
+            return flows.next_step(_button(allow_back=True))
         try:
             await check(address)
         except reeve.PluginError as error:
@@ -124,8 +124,8 @@ class HomeWizard(PollingPlugin):
         return flows.finish()
 
 
-def _button(text: str = PRESS_THE_BUTTON) -> ConfigFlowStep:
-    return flows.polling(BUTTON, "Pair the device", BUTTON_SECONDS, description=text)
+def _button(text: str = PRESS_THE_BUTTON, *, allow_back: bool = False) -> ConfigFlowStep:
+    return flows.polling(BUTTON, "Pair the device", BUTTON_SECONDS, description=text, allow_back=allow_back)
 
 
 def _user(flow_id: str) -> str:

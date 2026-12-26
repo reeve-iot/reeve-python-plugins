@@ -96,6 +96,7 @@ class ConfigFlowTests(MainTests):
 
         self.assertEqual([field["name"] for field in form["fields"]], ["host"])
         self.assertEqual((button["kind"], button["step"]["mode"]), ("Next", "Polling"))
+        self.assertTrue(button["step"]["allowBack"])
         self.assertEqual(button["step"]["pollIntervalMs"], 2000)
         self.assertIn("Press the button", button["step"]["description"])
         self.assertEqual(waiting, button)
@@ -183,7 +184,7 @@ class TokenTests(MainTests):
         self.assertEqual(health["status"], "Degraded")
         [issue] = self.reeve.asked("issue.raise")
         self.assertEqual((issue["code"], issue["repairFlowId"]), ("TOKEN_REFUSED", PAIR_AGAIN))
-        self.assertEqual((step["mode"], waiting), ("Polling", {"kind": "Next", "step": step}))
+        self.assertEqual((step["mode"], step["allowBack"], waiting), ("Polling", False, {"kind": "Next", "step": step}))
         self.assertEqual(done["kind"], "Finish")
         [new] = product.tokens.values()
         [saved] = self.reeve.asked("settings.config.save")

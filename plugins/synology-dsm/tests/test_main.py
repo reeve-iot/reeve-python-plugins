@@ -298,7 +298,7 @@ class RefusedLoginTests(MainTests):
         wrong = await self.repair(instance, "code", {"code": "000000"}, login=login)
         done = await self.repair(instance, "code", {"code": CODE}, login=login)
 
-        self.assertEqual((asked["kind"], asked["step"]["id"]), ("Next", "code"))
+        self.assertEqual((asked["kind"], asked["step"]["id"], asked["step"]["allowBack"]), ("Next", "code", False))
         self.assertEqual(wrong, {"kind": "Retry", "message": "The NAS does not accept the code. Enter a new one."})
         self.assertEqual(done["kind"], "Finish")
         [request] = self.reeve.asked("settings.config.save")
@@ -373,7 +373,7 @@ class ConfigFlowTests(MainTests):
         wrong = await self.submit("code", {"code": "000000"}, nas=nas.configuration)
         done = await self.submit("code", {"code": "123 456"}, nas=nas.configuration)
 
-        self.assertEqual((asked["kind"], asked["step"]["id"]), ("Next", "code"))
+        self.assertEqual((asked["kind"], asked["step"]["id"], asked["step"]["allowBack"]), ("Next", "code", True))
         self.assertEqual([(field["name"], field["sensitive"]) for field in asked["step"]["fields"]], [("code", True)])
         self.assertEqual(wrong["kind"], "Retry")
         [token] = nas.tokens
