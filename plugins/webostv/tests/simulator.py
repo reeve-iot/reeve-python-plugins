@@ -55,6 +55,8 @@ class Tv:
         """What somebody says to the question on the screen, `None` for nobody there."""
         self.questions = 0
         self.asks = asyncio.Event()
+        self.takes_back = asyncio.Event()
+        """Set when the connection was closed before somebody answered, which removes the question from the screen."""
         self.is_booting = False
         self.refuses: dict[str, str] = {}
         self.commands: list[tuple[str, dict[str, Any]]] = []
@@ -121,7 +123,7 @@ class Tv:
         socket = web.WebSocketResponse()
         await socket.prepare(request)
         self.sockets[socket] = {}
-        is_registered = False
+        registration: asyncio.Task[bool] | None = None
         with suppress(ConnectionError):
             async for message in socket:
                 if message.type != WSMsgType.TEXT:
@@ -133,15 +135,19 @@ class Tv:
                         payload = about | {"deviceUUID": DEVICE_ID, "pairingTypes": ["PIN", "PROMPT", "COMBINED"]}
                         await socket.send_json({"type": "hello", "id": "hello", "payload": payload})
                     case "register":
-                        is_registered = await self._register(socket, content)
+                        registration = asyncio.create_task(self._register(socket, content))
                     case "unsubscribe":
                         self.sockets[socket].pop(content["uri"].removeprefix("ssap://"), None)
                     case _:
                         uri = content["uri"].removeprefix("ssap://")
+                        is_registered = registration is not None and registration.done() and registration.result()
                         if is_registered or uri == "system/getSystemInfo":
                             await self._answer(socket, content, uri)
                         else:
                             await socket.send_json(_error(content["id"], "401 insufficient permissions"))
+        if registration is not None and not registration.done():
+            registration.cancel()
+            self.takes_back.set()
         self.sockets.pop(socket, None)
         return socket
 
@@ -156,7 +162,7 @@ class Tv:
             await socket.send_json(_response(content["id"], {"pairingType": "PROMPT", "returnValue": True}))
             if self.answer is None:
                 return False
-            if not await self.answer:
+            if not await asyncio.shield(self.answer):
                 await socket.send_json(_error(content["id"], "403 User denied access"))
                 return False
             key = self.key()
