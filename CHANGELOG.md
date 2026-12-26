@@ -7,7 +7,7 @@ All notable changes to the plugins are documented in this file. The format follo
 Every plugin has versions of its own. A release has a section `## <plugin> X.Y.Z - YYYY-MM-DD`, and what is not released
 yet is under `## <plugin> Unreleased`.
 
-## webostv Unreleased
+## webostv 1.0.1 - 2026-12-26
 
 ### Fixed
 
