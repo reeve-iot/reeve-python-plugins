@@ -183,7 +183,7 @@ class Shelly(PollingPlugin):
         try:
             async with aiohttp.ClientSession() as session:
                 if not is_password and (await connection.find(session, address))["auth_en"]:
-                    return flows.next_step(_password_form(may_be_empty=bool(saved)))
+                    return flows.next_step(_password_form(may_be_empty=bool(saved), allow_back=True))
                 device = await connection.connect(session, address, password)
                 await device.shutdown()
         except reeve.PluginError as error:
@@ -221,12 +221,12 @@ class Shelly(PollingPlugin):
         return flows.finish()
 
 
-def _password_form(*, may_be_empty: bool = False) -> ConfigFlowStep:
+def _password_form(*, may_be_empty: bool = False, allow_back: bool = False) -> ConfigFlowStep:
     description = "The one that protects the page of the device in your browser."
     if may_be_empty:
         description += " Leave it empty to keep the saved one."
     field = flows.field("password", "Password", "Password", required=not may_be_empty, description=description)
-    return flows.form(PASSWORD, "This device is protected", [field])
+    return flows.form(PASSWORD, "This device is protected", [field], allow_back=allow_back)
 
 
 if __name__ == "__main__":

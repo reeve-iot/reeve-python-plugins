@@ -10,21 +10,33 @@
   "dependencyDashboard": false,
   "enabledManagers": [
     "pep621",
-    "github-actions"
+    "github-actions",
+    "custom.regex"
   ],
   "lockFileMaintenance": {
     "enabled": true
   },
   "packageRules": [
     {
-      "description": "The library of a port follows the version Home Assistant pins, and reeve-plugin moves together with minSdkVersion. Both are changed by hand; lock file maintenance moves the packages below them.",
+      "description": "The library of a port follows the version Home Assistant pins, reeve-plugin moves together with minSdkVersion, and requires-python says the same as the manifest. All are changed by hand; lock file maintenance moves the packages below them.",
       "matchManagers": [
         "pep621"
       ],
       "matchDepTypes": [
-        "project.dependencies"
+        "project.dependencies",
+        "requires-python"
       ],
       "enabled": false
+    },
+    {
+      "description": "The tools for checks and tests land in one pull request.",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchDepTypes": [
+        "dependency-groups"
+      ],
+      "groupName": "Python dependencies"
     },
     {
       "description": "GitHub Actions versions land in one pull request.",
@@ -35,5 +47,19 @@
     }
   ],
   "prConcurrentLimit": 3,
-  "prHourlyLimit": 2
+  "prHourlyLimit": 2,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The uv version that the workflows install.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "UV_VERSION: (?<currentValue>\\d+(?:\\.\\d+)+)"
+      ],
+      "depNameTemplate": "astral-sh/uv",
+      "datasourceTemplate": "github-releases"
+    }
+  ]
 }

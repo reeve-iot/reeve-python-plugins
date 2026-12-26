@@ -116,6 +116,7 @@ class ConfigFlowTests(MainTests):
 
         self.assertEqual([field["name"] for field in form["fields"]], ["host"])
         self.assertEqual((button["kind"], button["step"]["mode"]), ("Next", "Polling"))
+        self.assertTrue(button["step"]["allowBack"])
         self.assertEqual(button["step"]["pollIntervalMs"], 2000)
         self.assertEqual(waiting, button)
         self.assertEqual(list(bridge.keys), ["reeve#Kq3x-Z"])
@@ -200,7 +201,7 @@ class PairingLostTests(MainTests):
         )
         [issue] = self.reeve.asked("issue.raise")
         self.assertEqual((issue["code"], issue["repairFlowId"]), (PAIRING_LOST, PAIR_AGAIN))
-        self.assertEqual((step["mode"], waiting), ("Polling", {"kind": "Next", "step": step}))
+        self.assertEqual((step["mode"], step["allowBack"], waiting), ("Polling", False, {"kind": "Next", "step": step}))
         self.assertEqual(done["kind"], "Finish")
         [new] = bridge.keys.values()
         [saved] = self.reeve.asked("settings.config.save")

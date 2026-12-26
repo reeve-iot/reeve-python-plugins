@@ -139,7 +139,7 @@ class Hue(PollingPlugin):
             try:
                 return flows.finish(await pair(before[DEVICE]["host"].strip(), request["flowId"][:6]))
             except reeve.PluginError as error:
-                return flows.next_step(_button(error.message))
+                return flows.next_step(_button(error.message, allow_back=True))
         address, configured = request["answers"]["host"].strip(), before.get(CONFIGURED)
         try:
             await find(address)
@@ -147,7 +147,7 @@ class Hue(PollingPlugin):
                 return flows.finish(configured | {"host": address})
         except reeve.PluginError as error:
             return flows.retry(error.message)
-        return flows.next_step(_button())
+        return flows.next_step(_button(allow_back=True))
 
     @classmethod
     async def repair_flow_start(
@@ -177,8 +177,8 @@ class Hue(PollingPlugin):
         return flows.finish()
 
 
-def _button(text: str = PRESS_THE_BUTTON) -> ConfigFlowStep:
-    return flows.polling(BUTTON, "Pair the Hue Bridge", BUTTON_SECONDS, description=text)
+def _button(text: str = PRESS_THE_BUTTON, *, allow_back: bool = False) -> ConfigFlowStep:
+    return flows.polling(BUTTON, "Pair the Hue Bridge", BUTTON_SECONDS, description=text, allow_back=allow_back)
 
 
 if __name__ == "__main__":

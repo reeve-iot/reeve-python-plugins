@@ -122,10 +122,8 @@ request, and add a line to the plugin's `Unreleased` section of `CHANGELOG.md` f
 ## Releasing
 
 1. Rename the section `## <plugin> Unreleased` in `CHANGELOG.md` to `## <plugin> X.Y.Z - YYYY-MM-DD` and merge it.
-2. Push the tag `<plugin>/vX.Y.Z`, for example `blebox/v0.1.0`. It sets the version of the package; the `version` in the
+2. Push the tag `<plugin>/vX.Y.Z`, for example `blebox/v1.0.0`. It sets the version of the package; the `version` in the
    source manifest is not used. Push at most three release tags at once: GitHub starts no workflow for a push with more.
-
-A plugin starts at 0.1.0 and gets 1.0.0 when it was used with real devices.
 
 The release workflow (`.github/workflows/release.yml`) runs CI for that plugin and packs the build that CI tested. It signs
 the package with the Reeve publisher key as `reeve`, pushes it to

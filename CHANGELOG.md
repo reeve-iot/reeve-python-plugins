@@ -7,7 +7,7 @@ All notable changes to the plugins are documented in this file. The format follo
 Every plugin has versions of its own. A release has a section `## <plugin> X.Y.Z - YYYY-MM-DD`, and what is not released
 yet is under `## <plugin> Unreleased`.
 
-## blebox Unreleased
+## blebox 1.0.0 - 2026-12-26
 
 ### Added
 
@@ -15,7 +15,7 @@ yet is under `## <plugin> Unreleased`.
   and window sensors, over the local network. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with
   Python 3.14 or later.
 
-## wled Unreleased
+## wled 1.0.0 - 2026-12-26
 
 ### Added
 
@@ -23,7 +23,7 @@ yet is under `## <plugin> Unreleased`.
   effects, transitions and segments, and temperature and humidity sensors at the device, over the local network. Changes
   at the device show at once. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
 
-## wiz Unreleased
+## wiz 1.0.0 - 2026-12-26
 
 ### Added
 
@@ -31,7 +31,7 @@ yet is under `## <plugin> Unreleased`.
   the motion sensors paired with them, over the local network. It needs a Reeve host with SDK 1.15.0 support and a plugin
   pool with Python 3.14 or later.
 
-## homewizard Unreleased
+## homewizard 1.0.0 - 2026-12-26
 
 ### Added
 
@@ -39,7 +39,7 @@ yet is under `## <plugin> Unreleased`.
   Watermeter and Plug-In Battery, over the local network. A device with API v2 is paired with its button. It needs a
   Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
 
-## webostv Unreleased
+## webostv 1.0.0 - 2026-12-26
 
 ### Added
 
@@ -47,7 +47,7 @@ yet is under `## <plugin> Unreleased`.
   TV, over the local network. Changes at the TV show at once. The TV is paired on its screen, and switching it on uses
   Wake-on-LAN. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
 
-## fritzbox Unreleased
+## fritzbox 1.0.0 - 2026-12-26
 
 ### Added
 
@@ -55,7 +55,7 @@ yet is under `## <plugin> Unreleased`.
   colour temperature, blinds, buttons, sensors, groups and routines, over the local network. It needs a Reeve host with
   SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
 
-## hue Unreleased
+## hue 1.0.0 - 2026-12-26
 
 ### Added
 
@@ -63,7 +63,7 @@ yet is under `## <plugin> Unreleased`.
   and motion, temperature, light, contact and tamper sensors, over the local network. Changes show at once. The bridge
   is paired with its button. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
 
-## synology-dsm Unreleased
+## synology-dsm 1.0.0 - 2026-12-26
 
 ### Added
 
@@ -72,7 +72,7 @@ yet is under `## <plugin> Unreleased`.
   with two-factor authentication enters a code once. It needs a Reeve host with SDK 1.15.0 support and a plugin pool
   with Python 3.14 or 3.15.
 
-## shelly Unreleased
+## shelly 1.0.0 - 2026-12-26
 
 ### Added
 

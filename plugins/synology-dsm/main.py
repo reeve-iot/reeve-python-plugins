@@ -134,7 +134,7 @@ class SynologyDsm(PollingPlugin):
         try:
             login = await _sign_in(entered, request["answers"]["code"] if is_code else None)
         except reeve.PluginError as error:
-            return _instead(error)
+            return _instead(error, allow_back=True)
         return flows.finish(entered | login)
 
     @classmethod
@@ -181,13 +181,13 @@ async def _sign_in(configuration: Mapping[str, Any], code: str | None) -> dict[s
         return login | {"deviceToken": nas.library.device_token}
 
 
-def _instead(error: reeve.PluginError) -> FlowSubmitResponse:
+def _instead(error: reeve.PluginError, *, allow_back: bool = False) -> FlowSubmitResponse:
     """What follows a login that did not work."""
     if not isinstance(error, CodeWanted):
         return flows.retry(error.message)
     code = flows.field("code", "Code", sensitive=True, description="The six digits that your authenticator app shows.")
     text = "The NAS wants a one-time code. Reeve needs it only now, as the NAS remembers Reeve after that."
-    return flows.next_step(flows.form(CODE, "Enter the code", [code], description=text))
+    return flows.next_step(flows.form(CODE, "Enter the code", [code], description=text, allow_back=allow_back))
 
 
 def _login_fields(may_be_empty: str | None = None, *, user: str | None = None) -> list[PluginConfigField]:

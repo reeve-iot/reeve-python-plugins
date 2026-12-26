@@ -259,6 +259,7 @@ class ConfigFlowTests(MainTests):
         wrong = await self.submit("password", {"password": OTHER_PASSWORD}, device=address)
         done = await self.submit("password", {"password": PASSWORD}, device=address)
 
+        self.assertTrue(asked["step"]["allowBack"])
         [field] = asked["step"]["fields"]
         self.assertEqual((field["name"], field["type"], field["required"]), ("password", "Password", True))
         self.assertEqual([answer["kind"] for answer in (empty, wrong)], ["Retry", "Retry"])
