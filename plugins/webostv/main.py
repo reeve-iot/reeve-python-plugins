@@ -7,6 +7,7 @@ from aiowebostv import WebOsClient, WebOsTvConnectionError, WebOsTvError, WebOsT
 from reeve import flows
 from reeve.polling import PollingPlugin
 from reeve.records import (
+    ConfigFlowEndedRequest,
     ConfigFlowStep,
     ConfigFlowSubmitRequest,
     Empty,
@@ -18,13 +19,14 @@ from reeve.records import (
     RepairFlowSubmitRequest,
 )
 
-from connection import absence, pair
+from connection import Pairings, absence
 from devices import Tv
 
 DEVICE, SCREEN, READY = "device", "screen", "ready"
 CONFIGURED = "__options_flow_prior__"
 PAIR_AGAIN = "pair-again"
 KEY_REFUSED = "KEY_REFUSED"
+SCREEN_SECONDS = 1
 WHOLE_NETWORK = "255.255.255.255"
 LET_IN_SECONDS = 20
 """How long a refresh waits for a TV that answers. The connection goes on without it when somebody has to accept."""
@@ -34,6 +36,7 @@ class WebOsTv(PollingPlugin):
     """One TV. It reports each change itself, and while it is off the plugin tries to connect again and again."""
 
     facts: ClassVar[NativePluginFacts] = {"repairFlowIds": [PAIR_AGAIN]}
+    pairings: ClassVar[Pairings] = Pairings()
     interval = 10
     command_errors = WebOsTvError
     client: WebOsClient
@@ -141,16 +144,22 @@ class WebOsTv(PollingPlugin):
         entered = {name: text for name in ("host", "wakeAddress") if (text := (answers.get(name) or "").strip())}
         if request["stepId"] == SCREEN:
             try:
-                return flows.finish(entered | await pair(entered["host"]))
+                paired = cls.pairings.result(request["flowId"], entered["host"])
             except reeve.PluginError as error:
                 return flows.next_step(_device(error.message, **entered))
+            return flows.poll(SCREEN, SCREEN_SECONDS) if paired is None else flows.finish(entered | paired)
+        await cls.pairings.stop(request["flowId"])
         try:
             IPv4Address(entered.get("wakeAddress", WHOLE_NETWORK))
         except AddressValueError:
             return flows.retry("The address for switching on has to be an IPv4 address.")
         if CONFIGURED in before:
             return flows.finish(before[CONFIGURED] | entered)
-        return flows.next_step(_screen())
+        return flows.next_step(_screen(allow_back=True))
+
+    @classmethod
+    async def config_flow_ended(cls, host: reeve.Host, request: ConfigFlowEndedRequest, /) -> None:
+        await cls.pairings.stop(request["flowId"])
 
     @classmethod
     async def repair_flow_start(
@@ -169,9 +178,12 @@ class WebOsTv(PollingPlugin):
             if request["stepId"] == READY:
                 return flows.next_step(_screen())
             try:
-                key = (await pair(configuration["host"]))["clientKey"]
+                paired = cls.pairings.result(request["flowId"], configuration["host"])
             except reeve.PluginError as error:
                 return flows.next_step(_ready(error.message))
+            if paired is None:
+                return flows.poll(SCREEN, SCREEN_SECONDS)
+            key = paired["clientKey"]
         await host.settings_config_save(
             {
                 "instanceId": instance_id,
@@ -198,9 +210,9 @@ def _device(text: str, *, host: str | None = None, wakeAddress: str | None = Non
     return flows.form(DEVICE, "LG webOS TV", [address, wake_address], description=text)
 
 
-def _screen() -> ConfigFlowStep:
+def _screen(*, allow_back: bool = False) -> ConfigFlowStep:
     text = "The TV asks on its screen whether it may be controlled. Accept with its remote control."
-    return flows.polling(SCREEN, "Accept on the TV", 1, description=text)
+    return flows.polling(SCREEN, "Accept on the TV", SCREEN_SECONDS, description=text, allow_back=allow_back)
 
 
 def _ready(text: str) -> ConfigFlowStep:

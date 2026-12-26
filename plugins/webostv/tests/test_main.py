@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import unittest
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from unittest.mock import patch
 
@@ -16,6 +16,16 @@ from simulator import DEVICE_ID, Tv
 ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
 REDACTED = "***REDACTED***"
 HOST = {"host": "127.0.0.1"}
+FLOW = "Kq3x-Zw81"
+
+
+async def answered(submit: Callable[[], Awaitable[Any]]) -> Any:
+    async with asyncio.timeout(10):
+        while True:
+            answer = await submit()
+            if answer["kind"] != "Poll":
+                return answer
+            await asyncio.sleep(0)
 
 
 class Log(logging.Handler):
@@ -47,11 +57,18 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         await instance.start()
         return instance
 
-    async def submit(self, step: str, answers: Mapping[str, Any], before: Mapping[str, Any]) -> Any:
+    async def submit(self, step: str, answers: Mapping[str, Any], before: Mapping[str, Any], flow: str = FLOW) -> Any:
         return await self.reeve.call(
             "config_flow.submit",
-            {"flowId": "Kq3x-Zw81", "userId": ID, "stepId": step, "answers": answers, "priorStepAnswers": before},
+            {"flowId": flow, "userId": ID, "stepId": step, "answers": answers, "priorStepAnswers": before},
         )
+
+    async def paired(self, before: Mapping[str, Any]) -> Any:
+        """Asks for the step again, as the panel does, until it leads on."""
+        return await answered(lambda: self.submit("screen", {}, before))
+
+    async def repaired(self, instance: Instance | None, step: str) -> Any:
+        return await answered(lambda: self.repair(instance, step))
 
     async def repair(self, instance: Instance | None, step: str) -> Any:
         request: dict[str, Any] = {
@@ -84,16 +101,18 @@ class ConfigFlowTests(MainTests):
 
         form = await self.reeve.call("config_flow.start")
         screen = await self.submit(form["id"], HOST | {"wakeAddress": ""}, {})
-        waiting = asyncio.create_task(self.submit("screen", {}, {form["id"]: HOST | {"wakeAddress": ""}}))
+        self.tv.answer = asyncio.get_running_loop().create_future()
+        before = {form["id"]: HOST | {"wakeAddress": ""}}
+        waiting = await self.submit("screen", {}, before)
         await self.tv.asks.wait()
-        self.assertFalse(waiting.done())
-        waiting.cancel()
-        await asyncio.wait([waiting])
-        self.tv.accept()
-        done = await self.submit("screen", {}, {form["id"]: HOST | {"wakeAddress": ""}})
+        still_waiting = await self.submit("screen", {}, before)
+        self.tv.answer.set_result(True)
+        done = await self.paired(before)
 
         self.assertEqual([field["name"] for field in form["fields"]], ["host", "wakeAddress"])
         self.assertEqual((screen["kind"], screen["step"]["mode"]), ("Next", "Polling"))
+        self.assertTrue(screen["step"]["allowBack"])
+        self.assertEqual((waiting["kind"], still_waiting["kind"]), ("Poll", "Poll"))
         [key] = self.tv.keys
         self.assertEqual(
             done,
@@ -112,21 +131,50 @@ class ConfigFlowTests(MainTests):
         await instance.start()
         self.assertEqual(self.reeve.devices[DEVICE_ID]["friendlyName"], "LG webOS TV OLED55C16LA")
         self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"])
-        self.assertEqual(self.tv.questions, 2)
+        self.assertEqual(self.tv.questions, 1)
         self.assert_is_secret(key)
+
+    async def test_a_setup_that_is_cancelled_takes_the_question_back(self) -> None:
+        await self.tv.switch_on()
+        self.tv.answer = asyncio.get_running_loop().create_future()
+        await self.submit("screen", {}, {"device": HOST})
+        await self.tv.asks.wait()
+
+        await self.reeve.call("config_flow.ended", {"flowId": "another", "reason": "Aborted"})
+        waiting = await self.submit("screen", {}, {"device": HOST})
+        await self.reeve.call("config_flow.ended", {"flowId": FLOW, "reason": "Aborted"})
+        await self.tv.takes_back.wait()
+
+        self.assertEqual(waiting["kind"], "Poll")
+        self.assertEqual((self.tv.questions, self.tv.keys), (1, set()))
+
+    async def test_going_back_takes_the_question_back_and_the_next_address_is_asked(self) -> None:
+        await self.tv.switch_on()
+        self.tv.answer = asyncio.get_running_loop().create_future()
+        await self.submit("screen", {}, {"device": HOST})
+        await self.tv.asks.wait()
+
+        await self.submit("device", HOST, {})
+        await self.tv.takes_back.wait()
+        self.tv.accept()
+        done = await self.paired({"device": HOST})
+
+        self.assertEqual((done["kind"], self.tv.questions), ("Finish", 2))
+        [key] = self.tv.keys
+        self.assertEqual(done["finalConfig"]["clientKey"], key)
 
     async def test_declining_on_the_screen_leads_back_to_the_address(self) -> None:
         await self.tv.switch_on()
         self.tv.accept(False)
 
-        answer = await self.submit("screen", {}, {"device": HOST | {"wakeAddress": "192.0.2.255"}})
+        answer = await self.paired({"device": HOST | {"wakeAddress": "192.0.2.255"}})
 
         self.assertEqual((answer["kind"], answer["step"]["id"]), ("Next", "device"))
         self.assertIn("was not told to accept Reeve", answer["step"]["description"])
         self.assertEqual([field["defaultValue"] for field in answer["step"]["fields"]], ["127.0.0.1", "192.0.2.255"])
 
     async def test_a_tv_that_is_off_cannot_be_paired(self) -> None:
-        answer = await self.submit("screen", {}, {"device": HOST})
+        answer = await self.paired({"device": HOST})
 
         self.assertEqual(answer["step"]["id"], "device")
         self.assertEqual(answer["step"]["description"], "The TV at 127.0.0.1 does not answer. It has to be on.")
@@ -142,7 +190,7 @@ class ConfigFlowTests(MainTests):
         self.addCleanup(server.close)
         simulator.PORTS[simulator.WS] = server.sockets[0].getsockname()[1]
 
-        answer = await self.submit("screen", {}, {"device": HOST})
+        answer = await self.paired({"device": HOST})
 
         self.assertEqual(answer["step"]["id"], "device")
         self.assertIn("does not answer like an LG webOS TV", answer["step"]["description"])
@@ -177,9 +225,9 @@ class KeyTests(MainTests):
         questions, away, health = self.tv.questions, self.reeve.online[DEVICE_ID], await instance.call("health.get")
         ready = await instance.call("repair_flow.start", {"repairFlowId": PAIR_AGAIN})
         screen = await self.repair(instance, ready["id"])
-        declined = await self.repair(instance, screen["step"]["id"])
+        declined = await self.repaired(instance, screen["step"]["id"])
         self.tv.accept()
-        done = await self.repair(instance, screen["step"]["id"])
+        done = await self.repaired(instance, screen["step"]["id"])
 
         self.assertEqual((questions, away), (1, False))
         self.assertEqual(
@@ -213,7 +261,7 @@ class KeyTests(MainTests):
         await instance.stop()
         self.tv.accept()
 
-        done = await self.repair(None, "screen")
+        done = await self.repaired(None, "screen")
 
         self.assertEqual(done["kind"], "Finish")
         [key] = self.tv.keys

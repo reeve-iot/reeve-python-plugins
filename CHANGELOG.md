@@ -7,6 +7,12 @@ All notable changes to the plugins are documented in this file. The format follo
 Every plugin has versions of its own. A release has a section `## <plugin> X.Y.Z - YYYY-MM-DD`, and what is not released
 yet is under `## <plugin> Unreleased`.
 
+## webostv Unreleased
+
+### Fixed
+
+- The setup can go back and be cancelled while the TV asks on its screen, which takes the question away.
+
 ## blebox 1.0.0 - 2026-12-26
 
 ### Added
