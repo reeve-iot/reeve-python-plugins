@@ -7,6 +7,8 @@ none, the plugin asks for the state every 10 seconds and tries the WebSocket aga
 It is a port of the Home Assistant integration `wled` and uses the same library,
 [`wled`](https://github.com/frenck/python-wled). The device needs WLED 0.14 or later.
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 | Field | |
