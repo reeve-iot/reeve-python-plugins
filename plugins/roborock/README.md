@@ -116,5 +116,7 @@ bin, washing and drying the mop; the settings of the dock; volume, child lock, d
 status light. Home Assistant also discovers a vacuum by the first half of its hardware address, `24:9E:7D` and
 `B0:4A:39`. The plugin goes by the name `roborock-` alone.
 
-The package has no picture of the map because Pillow, the library that draws it, is larger than a plugin may be. The
-directory `PIL` takes its place, so that the device library can be loaded.
+The package has the device library without its part that reads and draws maps: the plugin shows none, and a file in that
+part refers to a project under GPL-3.0-or-later, from which nothing is used here. The module `maps.py` takes its place.
+Pillow, which draws the pictures, is larger than a plugin may be, and the directory `PIL` takes its place, so that the
+device library can be loaded.

@@ -113,6 +113,8 @@ jobs:
           done
       - name: Build for both platforms
         run: uvx --from "reeve-plugin-dev==$SDK_VERSION" reeve-python build --out ../../build
+      - name: Leave out what is not to be shipped
+        run: uv run --project ../../tools --locked --no-dev ../../tools/leave_out.py remove "$PLUGIN" ../../build
       - name: Install the Reeve plugin tool
         run: dotnet tool install Reeve.PluginDev --version "$SDK_VERSION" --tool-path "$RUNNER_TEMP/reeve-tools"
       - name: Pack without a signature and validate
@@ -130,6 +132,12 @@ jobs:
             --manifest "$RUNNER_TEMP/pack-out/reeve-plugin.json" \
             --build linux-x64="$RUNNER_TEMP/pack-out/linux-x64" \
             --build linux-arm64="$RUNNER_TEMP/pack-out/linux-arm64"
+      - name: Check the package for what is left out, and run the plugin from it
+        run: |
+          set -euo pipefail
+          for command in check run; do
+            uv run --project ../../tools --locked --no-dev ../../tools/leave_out.py "$command" "$PLUGIN" "$RUNNER_TEMP/pack-out/layer.tar"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-${{ matrix.plugin }}

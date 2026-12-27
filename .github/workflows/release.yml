@@ -86,6 +86,9 @@ jobs:
         with:
           name: build-${{ needs.plan.outputs.plugin }}
           path: build
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
       - name: Install the Reeve plugin tool
         run: dotnet tool install Reeve.PluginDev --version "$SDK_VERSION" --tool-path "$RUNNER_TEMP/reeve-tools"
       - name: Pack and sign the plugin
@@ -108,6 +111,8 @@ jobs:
           jq -e '(.builds | length == 2 and all(has("signature"))) and .signedBy == "reeve"' pack-out/reeve-plugin.json > /dev/null \
             || { echo "::error::The packed manifest is not signed."; exit 1; }
           cat pack-out/reeve-plugin.json
+      - name: Check the package for what is left out
+        run: uv run --project tools --locked --no-dev tools/leave_out.py check "$PLUGIN" pack-out/layer.tar
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plugin

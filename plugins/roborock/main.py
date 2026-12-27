@@ -1,3 +1,4 @@
+import maps  # noqa: F401  # isort: skip  # pyright: ignore[reportUnusedImport]
 import asyncio
 import json
 import logging
