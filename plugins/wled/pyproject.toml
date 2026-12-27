@@ -2,7 +2,7 @@
 name = "wled-plugin"
 version = "0"
 requires-python = ">=3.14,<3.16"
-dependencies = ["reeve-plugin==1.15.0", "wled==1.1.1"]
+dependencies = ["reeve-plugin==1.16.0", "wled==1.1.1"]
 
 [dependency-groups]
 dev = ["pyright", "pytest>=9", "ruff"]

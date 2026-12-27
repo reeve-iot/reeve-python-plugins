@@ -2,7 +2,7 @@
 name = "roborock"
 version = "0"
 requires-python = ">=3.14,<3.16"
-dependencies = ["python-roborock==7.26.1", "reeve-plugin==1.15.0", "vacuum-map-parser-roborock==0.1.5"]
+dependencies = ["python-roborock==7.26.1", "reeve-plugin==1.16.0", "vacuum-map-parser-roborock==0.1.5"]
 
 [dependency-groups]
 dev = ["aioresponses", "pyright", "pytest>=9", "ruff"]

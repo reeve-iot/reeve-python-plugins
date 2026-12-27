@@ -609,10 +609,10 @@ wheels = [
 
 [[package]]
 name = "reeve-plugin"
-version = "1.15.0"
+version = "1.16.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/37/d7720ea04297ea9884912a768bad55d786dee4398cdc46d89df28cbc3ba3/reeve_plugin-1.15.0-py3-none-any.whl", hash = "sha256:64a168ea775d99e4e5a18e6fb41ff52a4baa93cb10007b766cfdf6f3be49935e", size = 96084, upload-time = "2026-12-25T21:25:05.579Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/92/df59ad46a30e75ec9feee352aeb70dfb452a1f40598ab428066baf26cef1/reeve_plugin-1.16.0-py3-none-any.whl", hash = "sha256:df1432227116a6283286804f538790e128cb4b80db5a8ed965f9ed6bb622bf15", size = 96141, upload-time = "2026-12-26T20:43:19.751Z" },
 ]
 
 [[package]]
@@ -660,7 +660,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "py-synologydsm-api", specifier = "==2.12.2" },
-    { name = "reeve-plugin", specifier = "==1.15.0" },
+    { name = "reeve-plugin", specifier = "==1.16.0" },
 ]
 
 [package.metadata.requires-dev]
