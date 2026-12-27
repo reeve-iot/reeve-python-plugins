@@ -20,7 +20,7 @@ from reeve.records import (
     RepairFlowSubmitRequest,
 )
 
-from connection import Client, Pairings, Unencrypted, absence, exposure, is_fingerprint, is_stranger
+from connection import CertificateChanged, Client, Pairings, Unencrypted, absence, exposure, is_fingerprint, is_stranger
 from devices import Tv
 
 DEVICE, SCREEN, READY, CHOICE = "device", "screen", "ready", "choice"
@@ -32,6 +32,8 @@ SCREEN_SECONDS = 1
 WHOLE_NETWORK = "255.255.255.255"
 LET_IN_SECONDS = 20
 """How long a refresh waits for a TV that answers. The connection goes on without it when somebody has to accept."""
+
+INSTRUCTIONS = "Turn the TV on and take its remote control. When it asks on its screen, accept."
 
 _log = logging.getLogger(__name__)
 
@@ -260,13 +262,9 @@ class WebOsTv(PollingPlugin):
     async def repair_flow_start(
         cls, instance: Self | None, host: reeve.Host, request: RepairFlowStartRequest, /
     ) -> ConfigFlowStep:
-        text = "Turn the TV on and take its remote control. When it asks on its screen, accept."
+        text = INSTRUCTIONS
         if instance is not None and instance.is_stranger:
-            text = (
-                f"The device at {instance.host_address} has another certificate than the TV had. Go on only when the "
-                f"TV was reset or updated, and accept only when this TV itself asks: Reeve trusts the certificate from "
-                f"then on. {text}"
-            )
+            text = _doubt(instance.host_address)
         return _ready(text)
 
     @classmethod
@@ -276,7 +274,9 @@ class WebOsTv(PollingPlugin):
         instance_id = request["pluginInstanceId"]
         configuration = (await host.settings_config_get({"instanceId": instance_id}))["config"]
         key = None if instance is None or instance.is_stranger else instance.unsaved_key
-        known = None if instance is None or instance.is_stranger else instance.client.certificate
+        known = (
+            None if instance is None or instance.is_stranger else instance.client.certificate or instance.client.seen
+        )
         certificate = configuration.get("certificate") or known or ""
         is_allowed = configuration.get("allowUnencrypted", "").lower() == "true"
         if key is None:
@@ -284,8 +284,15 @@ class WebOsTv(PollingPlugin):
                 return flows.next_step(_screen())
             try:
                 paired = cls.pairings.result(
-                    request["flowId"], configuration["host"], needs_encryption=bool(certificate) or not is_allowed
+                    request["flowId"],
+                    configuration["host"],
+                    needs_encryption=bool(certificate) or not is_allowed,
+                    certificate=known if known and is_fingerprint(known) else None,
                 )
+            except CertificateChanged:
+                if instance is not None:
+                    instance.is_stranger = True
+                return flows.next_step(_ready(_doubt(configuration["host"])))
             except reeve.PluginError as error:
                 return flows.next_step(_ready(error.message))
             if paired is None:
@@ -295,6 +302,14 @@ class WebOsTv(PollingPlugin):
         if instance is not None:
             await instance.use(key, certificate or None)
         return flows.finish()
+
+
+def _doubt(host: str) -> str:
+    """What to think of before another certificate is trusted."""
+    return (
+        f"The device at {host} has another certificate than the TV had. Go on only when the TV was reset or updated, "
+        f"and accept only when this TV itself asks: Reeve trusts the certificate from then on. {INSTRUCTIONS}"
+    )
 
 
 async def _save(host: reeve.Host, instance_id: str, configuration: dict[str, str]) -> None:

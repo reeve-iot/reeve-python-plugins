@@ -30,6 +30,10 @@ class Unencrypted(WebOsTvPairError):
     """The TV has no encryption, and nobody allowed to go without."""
 
 
+class CertificateChanged(PluginError):
+    """The device has another certificate than the TV."""
+
+
 class NoButtons:
     """Stands for a connection on which nothing is said until it is closed."""
 
@@ -134,9 +138,12 @@ def absence(host: str, error: WebOsTvConnectionError) -> str:
     return f"The device at {host} does not answer like an LG webOS TV that is ready."
 
 
-async def pair(host: str, needs_encryption: bool) -> dict[str, str]:
-    """Lets the TV ask on its screen, and gives the configuration that belongs to the TV once somebody has accepted."""
-    client = Client(host, needs_encryption=needs_encryption)
+async def pair(host: str, needs_encryption: bool, certificate: str | None = None) -> dict[str, str]:
+    """Lets the TV ask on its screen, and gives the configuration that belongs to the TV once somebody has accepted.
+
+    With a certificate it has to be the TV that has it.
+    """
+    client = Client(host, certificate=certificate, needs_encryption=needs_encryption)
     try:
         async with asyncio.timeout(PAIRING_SECONDS):
             await client.connect()
@@ -152,6 +159,8 @@ async def pair(host: str, needs_encryption: bool) -> dict[str, str]:
     except WebOsTvPairError:
         raise PluginError(f"The TV at {host} was not told to accept Reeve. Try again and accept it.") from None
     except WebOsTvConnectionError as error:
+        if is_stranger(error):
+            raise CertificateChanged(f"The device at {host} has another certificate than the TV had.") from None
         raise PluginError(f"{absence(host, error)} It has to be on.") from None
     except TimeoutError:
         raise PluginError(f"The TV at {host} did not finish the pairing.") from None
@@ -168,11 +177,13 @@ class Pairings:
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task[dict[str, str]]] = {}
 
-    def result(self, flow: str, host: str, *, needs_encryption: bool) -> dict[str, str] | None:
+    def result(
+        self, flow: str, host: str, *, needs_encryption: bool, certificate: str | None = None
+    ) -> dict[str, str] | None:
         """What `pair` gave or raised, and `None` while the TV still asks. The first call for a flow starts it."""
         task = self._tasks.get(flow)
         if task is None:
-            task = self._tasks[flow] = asyncio.create_task(pair(host, needs_encryption))
+            task = self._tasks[flow] = asyncio.create_task(pair(host, needs_encryption, certificate))
             task.add_done_callback(lambda done: self._keep_for_a_while(flow, done))
         if not task.done():
             return None

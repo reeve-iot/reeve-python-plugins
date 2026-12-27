@@ -451,6 +451,29 @@ class CertificateTests(MainTests):
         self.assertTrue(self.reeve.online[DEVICE_ID])
         self.assertEqual(await instance.call("health.get"), {"status": "Healthy"})
 
+    async def test_a_refused_key_is_replaced_only_by_the_known_tv(self) -> None:
+        for certificate in (CERTIFICATE.fingerprint, ""):
+            with self.subTest(certificate=certificate):
+                await self.tv.switch_on()
+                self.tv.accept(False)
+                stored = self.keep(self.configured("OLD-KEY", certificate))
+                instance = self.reeve.create(**stored)
+                await instance.start()
+                self.assertEqual(self.reeve.asked("issue.raise")[-1]["repairFlowId"], PAIR_AGAIN)
+                await self.replace_by(self.other)
+                self.other.accept()
+
+                told = await self.repaired(instance, "screen")
+
+                self.assertIn("another certificate", told["step"]["description"])
+                self.assertEqual((self.other.given, stored["clientKey"]), ([], "OLD-KEY"))
+                confirmed = await self.repaired(instance, "screen")
+                self.assertEqual(confirmed["kind"], "Finish")
+                self.assertEqual(stored["certificate"], self.other.certificate.fingerprint)
+                await instance.stop()
+                await self.other.switch_off()
+                self.other.given.clear()
+
     async def test_a_tv_that_had_encryption_is_not_paired_again_without_it(self) -> None:
         self.configured(self.key, CERTIFICATE.fingerprint)
         self.other.has_wss = False
