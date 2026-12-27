@@ -44,6 +44,9 @@ HOME_INTERVAL_SECONDS = 40 * 60
 """The least time between two requests for the list of devices, over restarts too. Roborock blocks an address that asks
 too often, and the library allows itself 5 requests in an hour and 40 in a day."""
 
+UNANSWERED_REQUESTS = 3
+"""How many of these may stay without an answer in that time, because the start was given up or the process ended."""
+
 SERVERS = {
     "us": "https://usiot.roborock.com",
     "eu": "https://euiot.roborock.com",
@@ -54,6 +57,10 @@ SERVERS = {
 
 NO_ACCOUNT = "Roborock knows no account with this e-mail address there. Check the address and the region."
 TOO_OFTEN = "Roborock was asked too often. Wait an hour before you try again."
+NOT_STORED = (
+    "Reeve cannot store when Roborock was asked, so the plugin does not ask for the devices: "
+    "Roborock blocks an address that asks too often."
+)
 AGREEMENT = (
     "Open the Roborock app and accept the user agreement first. An account of the Mi Home app does not work here."
 )
@@ -68,7 +75,7 @@ REASONS: dict[type[RoborockException], str] = {
     RoborockTooFrequentCodeRequests: TOO_OFTEN,
 }
 
-_KEY = "account"
+_KEY = "devices"
 
 _log = logging.getLogger(__name__)
 logging.getLogger("roborock").setLevel(logging.WARNING)
@@ -145,24 +152,36 @@ def _explaining() -> Generator[None]:
         raise PluginError("The cloud of Roborock gave an answer that the plugin does not understand.") from None
 
 
-class KnownRooms(TypedDict):
-    askedAt: float
-    rooms: list[dict[str, Any]]
+class Asked(TypedDict):
+    """When the cloud was asked for something. `unanswered` counts since the last answer."""
+
+    answeredAt: float
+    triedAt: float
+    unanswered: int
+
+
+def _never() -> Asked:
+    return Asked(answeredAt=0, triedAt=0, unanswered=0)
 
 
 class Store(Cache):
     """Keeps what the library learned about the devices, encrypted in the storage of Reeve.
 
-    It also knows when the cloud was last asked, so that no number of restarts asks too often.
+    It also knows when the cloud was last asked, so that no number of restarts asks too often. A question is stored
+    before it is asked, so one that cannot be stored is not asked either.
     """
 
     def __init__(self, host: Host, account: str | None) -> None:
         self._host = host
         self._account = account
         self._data = CacheData()
-        self._asked_at = 0.0
-        self._rooms: dict[str, KnownRooms] = {}
+        self._home = _never()
+        self._rooms: dict[str, Asked] = {}
+        self._names: dict[str, list[dict[str, Any]]] = {}
         self._saved = ""
+        self._saving = asyncio.Lock()
+        self._asking = asyncio.Lock()
+        self._is_away = False
         self.failure = ""
         """What went wrong when the list of devices was last asked for."""
 
@@ -180,54 +199,91 @@ class Store(Cache):
             return
         record = json.loads(gzip.decompress(base64.b64decode(stored["data"])))
         if record["account"] == self._account:
-            self._asked_at = record["askedAt"]
+            self._home = record["home"]
             self.failure = record["failure"]
             self._rooms = record["rooms"]
+            self._names = record["names"]
             self._data = CacheData.from_dict(record["devices"])
 
-    async def save(self) -> None:
-        """Writes what changed since the last time. A storage that is away does no harm but to the next start."""
-        record = {
-            "account": self._account,
-            "askedAt": self._asked_at,
-            "failure": self.failure,
-            "rooms": self._rooms,
-            "devices": self._data.as_dict(),
-        }
-        text = json.dumps(record)
-        if text == self._saved:
-            return
-        data = base64.b64encode(gzip.compress(text.encode())).decode()
-        try:
-            await self._host.storage_put({"key": _KEY, "data": data, "sensitive": True})
-        except HostError as error:
-            _log.warning("What is known about the devices could not be stored: %s", error.message)
-        else:
+    async def save(self) -> bool:
+        """Writes what changed since the last time, and says whether that worked."""
+        async with self._saving:
+            record = {
+                "account": self._account,
+                "home": self._home,
+                "failure": self.failure,
+                "rooms": self._rooms,
+                "names": self._names,
+                "devices": self._data.as_dict(),
+            }
+            text = json.dumps(record)
+            if text == self._saved:
+                return True
+            data = base64.b64encode(gzip.compress(text.encode())).decode()
+            try:
+                await self._host.storage_put({"key": _KEY, "data": data, "sensitive": True})
+            except HostError as error:
+                if not self._is_away:
+                    _log.warning("What is known about the devices could not be stored: %s", error.message)
+                self._is_away = True
+                return False
+            self._is_away = False
             self._saved = text
+            return True
 
     @property
     def may_ask(self) -> bool:
-        return not _is_recent(self._asked_at)
+        return _may_ask(self._home)
+
+    async def ask_home(self) -> bool:
+        """Notes that the list of devices is asked for now. It must not be when this says no."""
+        return await self._note(self._home)
 
     async def note_home(self, home: HomeData | None, failure: str = "") -> None:
-        """Keeps an answer to the question for the devices at once, and its time. One that was given up has neither."""
-        self._asked_at = time.time()
+        """Keeps the answer to that at once."""
+        self._home = _answered()
         self.failure = failure
         if home is not None:
             self._data.home_data = home
         await self.save()
 
     def allow_asking(self) -> None:
-        self._asked_at = 0.0
+        self._home = _never()
 
     async def rooms(self, place: str, ask: Callable[[], Awaitable[list[HomeDataRoom]]]) -> list[HomeDataRoom]:
         """The names of the rooms of the home or of a shared device, asked for as rarely as the devices."""
-        known = self._rooms.get(place) or KnownRooms(askedAt=0, rooms=[])
-        if not _is_recent(known["askedAt"]):
-            known["askedAt"] = time.time()
-            self._rooms[place] = known
-            known["rooms"] = [room.as_dict() for room in await ask()]
-        return [HomeDataRoom.from_dict(room) for room in known["rooms"]]
+        async with self._asking:
+            asked = self._rooms.setdefault(place, _never())
+            if _may_ask(asked) and await self._note(asked):
+                try:
+                    self._names[place] = [room.as_dict() for room in await ask()]
+                except Exception:
+                    self._rooms[place] = _answered()
+                    raise
+                self._rooms[place] = _answered()
+                await self.save()
+        return [HomeDataRoom.from_dict(room) for room in self._names.get(place, [])]
+
+    async def _note(self, asked: Asked) -> bool:
+        before = asked.copy()
+        if not _is_recent(asked["triedAt"]):
+            asked["unanswered"] = 0
+        asked["triedAt"] = time.time()
+        asked["unanswered"] += 1
+        is_stored = await self.save()
+        if not is_stored:
+            asked.update(before)
+        return is_stored
+
+
+def _answered() -> Asked:
+    now = time.time()
+    return Asked(answeredAt=now, triedAt=now, unanswered=0)
+
+
+def _may_ask(asked: Asked) -> bool:
+    is_ignored = asked["unanswered"] >= UNANSWERED_REQUESTS and _is_recent(asked["triedAt"])
+    return not is_ignored and not _is_recent(asked["answeredAt"])
 
 
 def _is_recent(moment: float) -> bool:
@@ -299,7 +355,12 @@ class Account:
         if not self._store.may_ask:
             if known.home_data is None:
                 minutes = HOME_INTERVAL_SECONDS // 60
-                raise PluginError(f"{self._store.failure} The plugin asks again {minutes} minutes after its last try.")
+                failure = self._store.failure or "The cloud of Roborock was asked for the devices and did not answer."
+                raise PluginError(f"{failure} The plugin asks again {minutes} minutes after its last try.")
+            return
+        if not await self._store.ask_home():
+            if known.home_data is None:
+                raise PluginError(NOT_STORED)
             return
         try:
             home = await self._ask_for_home(client)

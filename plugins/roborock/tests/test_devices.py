@@ -433,6 +433,8 @@ class Q7Tests(RoborockTests):
             (407, 1, "cleaning_in_progress", "idle"),
             (2012, 1, "cannot_reach_target", "idle"),
             (2102, 1, "cleaning_complete", "idle"),
+            (611, 1, "positioning_failed", "error"),
+            (612, 1, "map_changed", "idle"),
             (4711, 1, "unknown (4711)", "idle"),
             ("odd", 1, "unknown (odd)", "idle"),
             (0, 1, "none", "idle"),
@@ -636,6 +638,33 @@ class CloudDeviceTests(RoborockTests):
         with self.assertRaises(reeve.PluginError) as failure:
             await instance.command("zeo", {"appliance.command": verb("start")})
         self.assertEqual(failure.exception.code, "NOT_SUPPORTED")
+
+    async def test_a_code_of_a_washing_machine_that_is_not_known_is_no_other_one(self) -> None:
+        robot = washer("zeo")
+        await self.start(robot)
+
+        settings = {
+            RoborockZeoProtocol.MODE: "mode",
+            RoborockZeoProtocol.TEMP: "temperature",
+            RoborockZeoProtocol.RINSE_TIMES: "rinses",
+            RoborockZeoProtocol.SPIN_LEVEL: "spinLevel",
+            RoborockZeoProtocol.DRYING_MODE: "dryingMode",
+            RoborockZeoProtocol.DETERGENT_TYPE: "detergent",
+            RoborockZeoProtocol.SOFTENER_TYPE: "softener",
+        }
+        members = (RoborockZeoProtocol.STATE, RoborockZeoProtocol.PROGRAM)
+        robot.push_dps({int(protocol): 99 for protocol in (*members, *settings)})
+        await self.reeve.until(lambda: self.reeve.states["zeo"].get("phase") == "unknown")
+
+        state = self.reeve.states["zeo"]
+        self.assertEqual((state.get("operationalState"), state.get("mode")), (None, None))
+        self.assertEqual(
+            {key: properties(state)[key] for key in settings.values()}, dict.fromkeys(settings.values(), "unknown")
+        )
+
+        robot.push_dps({int(RoborockZeoProtocol.ERROR): 99})
+        await self.reeve.until(lambda: self.reeve.states["zeo"].get("error") == "unknown")
+        self.assertEqual(self.reeve.states["zeo"]["operationalState"], "error")
 
     async def test_a_dryer_is_told_from_a_washing_machine(self) -> None:
         model = next(iter(_DRYER_PRODUCT_IDS))

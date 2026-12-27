@@ -20,9 +20,16 @@ from roborock.data import (
     DyadError,
     RoborockDockTypeCode,
     RoborockStateCode,
+    ZeoDetergentType,
+    ZeoDryingMode,
     ZeoError,
+    ZeoMode,
     ZeoProgram,
+    ZeoRinse,
+    ZeoSoftenerType,
+    ZeoSpin,
     ZeoState,
+    ZeoTemperature,
 )
 from roborock.data.b01_q7 import (
     B01Fault,
@@ -34,6 +41,7 @@ from roborock.data.b01_q7 import (
     WorkStatusMapping,
 )
 from roborock.data.b01_q10.b01_q10_code_mappings import B01_Q10_DP, YXCleanType, YXDeviceState, YXFanLevel
+from roborock.data.code_mappings import RoborockEnum
 from roborock.data.v1.v1_code_mappings import CleanFluidStatus
 from roborock.data.v1.v1_containers import StatusField, StatusV2
 from roborock.devices.traits.a01 import (
@@ -129,10 +137,11 @@ Q7_ACTIVITIES = {
 Q7_FAULTS = {int(name.removeprefix("F_")): fault.value for name, fault in B01Fault.__members__.items()} | {0: "none"}
 """The words of the library for the codes. Its own reading gives nothing for a code that shares its word."""
 Q7_HARDWARE = range(500, 700)
-Q7_BATTERY = {502, 518, 533, 534}
+Q7_NOTICES = {502, 518, 533, 534, 612}
 """How the table of the library is split. The codes from 500 to 699 are faults of the vacuum itself: where they have a
-text it asks people to clean, free, mount or move something, except for these four about an empty battery and a long
-sleep. The other codes are notices about a cleaning, such as that it is complete or did not reach a place."""
+text it asks people to clean, free, mount or move something. Not so for these five, which are about an empty battery, a
+long sleep and a map that no longer fits. The other codes are notices about a cleaning, such as that it is complete or
+did not reach a place."""
 Q7_VALUES = [
     RoborockB01Props.STATUS,
     RoborockB01Props.FAULT,
@@ -167,14 +176,25 @@ WASHER_RESTS = {"null", "standby", "under_delay_start", "done", "updating", "clo
 _log = logging.getLogger(__name__)
 
 
-def _named(codes: type[DyadError | ZeoError | ZeoState]) -> Callable[[Any], str]:
-    """Reads a code. The library takes one that it does not know for the first of the list, which is no error."""
+def _named(codes: type[RoborockEnum]) -> Callable[[Any], str]:
+    """Reads a code. The library takes one that it does not know for the first of the list, which is wrong."""
     return lambda code: codes(code).name if code in codes.values() else "unknown"
 
 
 DYAD_PROTOCOL_ENTRIES[RoborockDyadDataProtocol.ERROR] = _named(DyadError)
-ZEO_PROTOCOL_ENTRIES[RoborockZeoProtocol.ERROR] = _named(ZeoError)
-ZEO_PROTOCOL_ENTRIES[RoborockZeoProtocol.STATE] = _named(ZeoState)
+_ZEO_CODES: dict[RoborockZeoProtocol, type[RoborockEnum]] = {
+    RoborockZeoProtocol.STATE: ZeoState,
+    RoborockZeoProtocol.ERROR: ZeoError,
+    RoborockZeoProtocol.MODE: ZeoMode,
+    RoborockZeoProtocol.PROGRAM: ZeoProgram,
+    RoborockZeoProtocol.TEMP: ZeoTemperature,
+    RoborockZeoProtocol.RINSE_TIMES: ZeoRinse,
+    RoborockZeoProtocol.SPIN_LEVEL: ZeoSpin,
+    RoborockZeoProtocol.DRYING_MODE: ZeoDryingMode,
+    RoborockZeoProtocol.DETERGENT_TYPE: ZeoDetergentType,
+    RoborockZeoProtocol.SOFTENER_TYPE: ZeoSoftenerType,
+}
+ZEO_PROTOCOL_ENTRIES.update({protocol: _named(codes) for protocol, codes in _ZEO_CODES.items()})
 
 
 @dataclass(frozen=True)
@@ -412,7 +432,7 @@ class Q7:
 
     @property
     def is_stuck(self) -> bool:
-        return self.fault in Q7_HARDWARE and self.fault not in Q7_BATTERY
+        return self.fault in Q7_HARDWARE and self.fault not in Q7_NOTICES
 
 
 Q7_PROPERTIES: list[Property[Q7]] = [
@@ -966,12 +986,12 @@ class Washer(CloudUnit):
         state, error = read(RoborockZeoProtocol.STATE), read(RoborockZeoProtocol.ERROR)
         left, program = read(RoborockZeoProtocol.WASHING_LEFT), read(RoborockZeoProtocol.PROGRAM)
         has_error = error is not None and error != ZeoError.none.name
-        operation = None if state is None else "stopped" if state in WASHER_RESTS else "running"
+        operation = None if state in (None, "unknown") else "stopped" if state in WASHER_RESTS else "running"
         return {
             "type": "Appliance",
             "deviceClass": self.kind,
             "operationalState": "error" if has_error else operation,
-            "mode": None if program == ZeoProgram.null.name else program,
+            "mode": None if program in (ZeoProgram.null.name, "unknown") else program,
             "phase": None if state == ZeoState.null.name else state,
             "remainingTime": None if left is None else left * 60,
             "error": error if has_error else None,
