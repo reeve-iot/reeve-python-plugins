@@ -6,7 +6,7 @@
   "executable": "python-plugin",
   "python": { "minimum": "3.14" },
   "capabilities": [ "input" ],
-  "minSdkVersion": "1.15.0",
+  "minSdkVersion": "1.16.0",
   "permissions": [],
   "declared": {
     "schemaVersion": 1,
