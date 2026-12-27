@@ -49,13 +49,18 @@ class Unconfirmed(RoborockException):
 def confirm(result: object) -> None:
     """Fails for an answer of a vacuum in the home network that does not say that the command was done.
 
-    The library gives an empty record for the bare word "ok".
+    The library gives an empty record for the bare word "ok". An empty list and numbers from 0 up count as done too.
     """
     check(result)
     if result == ["unknown_method"]:
         raise RoborockUnsupportedFeature("The device does not know the command")
-    if result not in ({}, ["ok"]):
+    parts = cast("list[object]", result) if isinstance(result, list) else [result]
+    if result != {} and not all(map(_is_success, parts)):
         raise Unconfirmed("The device answered something else")
+
+
+def _is_success(part: object) -> bool:
+    return part == "ok" or (isinstance(part, int) and part is not False and part >= 0)
 
 
 def check(result: object) -> None:

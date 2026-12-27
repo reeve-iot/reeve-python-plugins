@@ -254,7 +254,7 @@ class VacuumTests(RoborockTests):
                     with self.assertRaisesRegex(reeve.PluginError, "Robbie did not take the command."):
                         await self.write(instance, "vacuum", **setting)
 
-        for answer in (["ok"], "ok"):
+        for answer in (["ok"], "ok", [], 0, 1, [0]):
             robot.custom_handlers["app_start"] = Mock(return_value=answer)
             with self.subTest(answer=answer):
                 await instance.command("vacuum", {"vacuum.command": verb("start")})
@@ -262,7 +262,7 @@ class VacuumTests(RoborockTests):
     async def test_an_answer_that_says_neither_is_told_as_it_is(self) -> None:
         robot = Vacuum()
         _, instance = await self.start(robot)
-        for answer in (["busy"], [False], [{"code": -1}], [], 0, {"code": 1}):
+        for answer in (["busy"], [False], [{"code": -1}], False, -1, [-1], {"code": 1}, ["ok", "busy"]):
             robot.custom_handlers["app_start"] = Mock(return_value=answer)
             robot.custom_handlers["set_clean_motor_mode"] = Mock(return_value=answer)
             with self.subTest(answer=answer):
