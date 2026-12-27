@@ -120,5 +120,5 @@ status light. Home Assistant also discovers a vacuum by the first half of its ha
 
 The package has the device library without its part that reads and draws maps: the plugin shows none, and a file in that
 part refers to a project under GPL-3.0-or-later, from which nothing is used here. The module `maps.py` takes its place.
-Pillow, which draws the pictures, is larger than a plugin may be, and the directory `PIL` takes its place, so that the
-device library can be loaded.
+The package `protobuf`, which only that part uses, is not shipped either. Pillow, which draws the pictures, is larger
+than a plugin may be, and the directory `PIL` takes its place, so that the device library can be loaded.

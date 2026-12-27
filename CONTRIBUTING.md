@@ -51,9 +51,10 @@ build/tools/reeve-plugindev pack --manifest plugins/blebox/reeve-plugin.json \
     --out build/blebox-package --unsigned
 ```
 
-A plugin can leave a directory of a package out of its builds. `[tool.leave-out.<package>]` in its `pyproject.toml` names
-it, with the version of the package and every file in it, and the plugin brings what takes its place. For such a plugin,
-`roborock` for now, remove the directory between the two steps and look at the package afterwards:
+A plugin can leave a directory of a package out of its builds. `[tool.leave-out.<package>]` in its `pyproject.toml`
+names it, with the version of the package, every file in it and some names from its code, and the plugin brings what
+takes its place. For such a plugin, `roborock` for now, remove the directory between the two steps and look at the
+package afterwards:
 
 ```bash
 uv run --project tools tools/leave_out.py remove roborock build/roborock
@@ -62,8 +63,10 @@ uv run --project tools tools/leave_out.py run roborock build/roborock-package/la
 ```
 
 `remove` fails when the package has another version or other files, so look at the new version before you change the
-table. `check` looks for the files in the package for both platforms, and `run` runs the tests of the plugin with the
-code and the packages in it. Say in `notices/<package>.txt` and in [NOTICE](NOTICE) what was left out and why.
+table. It changes the build in place: after a failure, or to run it again, build again first. `check` looks for the
+files and the names from the code in the package for both platforms and allows no archive in it, and `run` runs the
+tests of the plugin with the code and the packages in it. Say in `notices/<package>.txt` and in [NOTICE](NOTICE) what
+was left out and why.
 
 To move to another release of the SDK, change `SDK_VERSION` in both `ci.yml` and `release.yml` and the version of
 `reeve-plugin` in `pyproject.toml` of each plugin, and run `uv lock` in the directory of each plugin.
