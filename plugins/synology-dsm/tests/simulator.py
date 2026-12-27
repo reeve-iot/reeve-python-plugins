@@ -141,7 +141,7 @@ class Nas:
         self.goes_on = asyncio.Event()
         self.goes_on.set()
         self.is_waiting = asyncio.Event()
-        self._tls = _certificate() if is_secure else None
+        self._tls, self.certificate = _certificate() if is_secure else (None, "")
         self._port = 0
 
     async def listen(self) -> None:
@@ -152,6 +152,10 @@ class Nas:
         site = web.TCPSite(self._runner, "127.0.0.1", self._port, ssl_context=self._tls)
         await site.start()
         self._port = self._runner.addresses[0][1]
+
+    def take_over(self, other: Nas) -> None:
+        """Answers at the address of another one."""
+        self._port = other._port
 
     async def close(self) -> None:
         await self._runner.cleanup()
@@ -246,8 +250,8 @@ def _error(code: int) -> dict[str, Any]:
     return {"error": {"code": code}, "success": False}
 
 
-def _certificate() -> ssl.SSLContext:
-    """A NAS makes its certificate itself."""
+def _certificate() -> tuple[ssl.SSLContext, str]:
+    """A NAS makes its certificate itself. Its fingerprint comes with it."""
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "synology")])
     now = datetime.now(UTC)
@@ -269,4 +273,4 @@ def _certificate() -> ssl.SSLContext:
         private = key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
         chain.write_bytes(private + certificate.public_bytes(pem))
         context.load_cert_chain(chain)
-    return context
+    return context, certificate.fingerprint(hashes.SHA256()).hex()

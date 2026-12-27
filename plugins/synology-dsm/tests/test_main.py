@@ -13,12 +13,22 @@ from reeve.testing import Harness, Instance
 import connection
 import main
 import simulator
-from main import LOGIN_REFUSED, SIGN_IN, SynologyDsm
+from main import CERTIFICATE_CHANGED, LOGIN_REFUSED, SIGN_IN, TRUST, SynologyDsm
 from simulator import CODE, SERIAL, STORAGE
 
 ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
 POLL = 15 * 60
 REDACTED = "***REDACTED***"
+INFO = {
+    "scope": "Instance",
+    "replicaId": "one",
+    "isMultiReplica": False,
+    "grantedPermissions": ["settings"],
+    "allDeviceTypes": True,
+    "deviceTypes": [],
+    "services": [],
+    "instanceId": ID,
+}
 
 
 class Log(logging.Handler):
@@ -85,7 +95,7 @@ class SessionTests(MainTests):
         await self.reeve.advance(2 * POLL)
         self.assertEqual((nas.sessions, len(nas.logins)), ([session], 1))
         self.assertEqual(await self.health(instance), {"status": "Healthy"})
-        self.assertEqual(self.reeve.asked("issue.clear"), [{"code": LOGIN_REFUSED}])
+        self.assertEqual(self.reeve.asked("issue.clear"), [{"code": CERTIFICATE_CHANGED}, {"code": LOGIN_REFUSED}])
 
         await instance.stop()
         self.assertEqual(nas.sessions, [])
@@ -324,10 +334,146 @@ class CertificateTests(MainTests):
 
         await self.assert_does_not_start(nas, "turn the check off", verifyCertificate=True)
         self.assertEqual(nas.asked, [])
-        await self.start(nas, verifyCertificate=False)
+        await self.start(nas, verifyCertificate=False, certificate=nas.certificate)
 
         self.assertTrue(self.reeve.online[SERIAL])
-        self.assertIn(f"main: The certificate of the NAS at {nas.address} is not checked", self.log.lines)
+
+    async def replaced(self, nas: simulator.Nas, instance: Instance | None = None) -> simulator.Nas:
+        """Another device with a certificate of its own takes the address of the NAS."""
+        await nas.close()
+        other = simulator.Nas(is_secure=True)
+        other.take_over(nas)
+        self.boxes.append(other)
+        await other.listen()
+        self.addAsyncCleanup(other.close)
+        if instance is not None:
+            await self.reeve.advance(POLL)
+        return other
+
+    async def trust(self, instance: Instance | None, step: str, **answers: str) -> Any:
+        request = {"repairFlowId": TRUST, "flowId": "p0Lw_1aa", "userId": ID, "pluginInstanceId": ID, "issueId": ID}
+        request |= {"stepId": step, "answers": answers, "priorStepAnswers": {}}
+        return await (instance or self.reeve).call("repair_flow.submit", request)
+
+    def saved(self, nas: simulator.Nas, **changes: str) -> dict[str, str]:
+        login = {"username": nas.user, "password": nas.password}
+        saved = {"host": nas.address, **login, "verifyCertificate": "False", **changes}
+        self.reeve.answer("settings.config.get", {"config": saved})
+        return saved
+
+    async def test_a_device_with_another_certificate_gets_no_password(self) -> None:
+        nas = await self.listen(is_secure=True)
+        instance = await self.start(nas, certificate=nas.certificate)
+
+        other = await self.replaced(nas, instance)
+        online, health = set(self.reeve.online.values()), await self.health(instance)
+        [issue] = self.reeve.asked("issue.raise")
+        await other.close()
+        await nas.listen()
+        await self.reeve.advance(POLL)
+
+        self.assertEqual((other.asked, other.logins, online), ([], [], {False}))
+        self.assertIn("another certificate", health["message"])
+        self.assertEqual((issue["code"], issue["repairFlowId"]), (CERTIFICATE_CHANGED, TRUST))
+        self.assertTrue(self.reeve.online[SERIAL])
+        self.assertIn({"code": CERTIFICATE_CHANGED}, self.reeve.asked("issue.clear"))
+
+    async def test_a_new_certificate_is_trusted_once_it_is_confirmed(self) -> None:
+        nas = await self.listen(is_secure=True)
+        saved = self.saved(nas, certificate=nas.certificate)
+        instance = await self.start(nas, certificate=nas.certificate)
+        other = await self.replaced(nas, instance)
+
+        ready = await instance.call("repair_flow.start", {"repairFlowId": TRUST})
+        form = await self.trust(instance, ready["id"])
+        [field] = form["step"]["fields"]
+        self.assertEqual((field["defaultValue"], other.asked), (other.certificate, []))
+        done = await self.trust(instance, form["step"]["id"], certificate=field["defaultValue"])
+
+        self.assertEqual(done["kind"], "Finish")
+        [request] = self.reeve.asked("settings.config.save")
+        self.assertEqual(request["config"], saved | {"certificate": other.certificate})
+        self.assertEqual(request["sensitiveFieldNames"], ["password", "deviceToken"])
+        self.assertTrue(self.reeve.online[SERIAL])
+
+    async def test_a_new_certificate_is_confirmed_without_the_instance(self) -> None:
+        nas = await self.listen(is_secure=True)
+        self.saved(nas, certificate="ab" * 32)
+        await self.assert_does_not_start(nas, "another certificate", certificate="ab" * 32)
+        self.assertEqual(nas.asked, [])
+
+        form = await self.trust(None, "ready")
+        wrong = await self.trust(None, form["step"]["id"], certificate="no")
+        done = await self.trust(None, form["step"]["id"], certificate=form["step"]["fields"][0]["defaultValue"])
+
+        self.assertEqual((wrong["kind"], done["kind"]), ("Retry", "Finish"))
+        self.assertEqual(self.reeve.asked("settings.config.save")[-1]["config"]["certificate"], nas.certificate)
+
+    def keep(self, configuration: dict[str, str]) -> dict[str, str]:
+        """Settings that remember what is saved."""
+
+        def save(request: Any) -> None:
+            stored.clear()
+            stored.update(request["config"])
+
+        stored = dict(configuration)
+        self.reeve.answer("host.info", INFO)
+        self.reeve.answer("settings.config.get", lambda _: {"config": dict(stored)})
+        self.reeve.answer("settings.config.save", save)
+        return stored
+
+    async def test_an_instance_from_before_the_update_remembers_the_certificate(self) -> None:
+        nas = await self.listen(is_secure=True)
+        saved = self.saved(nas)
+        stored = self.keep(saved)
+        self.reeve.answer("settings.config.save", reeve.HostError("The settings are away.", "INTERNAL"))
+        instance = await self.start(nas)
+        self.assertTrue(self.reeve.online[SERIAL])
+        stored = self.keep(stored)
+        await self.reeve.advance(4 * POLL)
+
+        self.assertEqual(stored, saved | {"certificate": nas.certificate})
+        self.assertEqual(len(self.reeve.asked("settings.config.save")), 2)
+        other = await self.replaced(nas, instance)
+        self.assertEqual(other.asked, [])
+
+    async def test_the_certificate_that_another_replica_remembered_counts(self) -> None:
+        for is_late in (False, True):
+            with self.subTest(is_late=is_late):
+                nas = await self.listen(is_secure=True)
+                stored = self.keep(self.saved(nas))
+                if is_late:
+                    instance = await self.start(nas)
+                    stored["certificate"] = "ab" * 32
+                    await self.reeve.advance(POLL)
+                    self.assertIn("another certificate", (await self.health(instance))["message"])
+                else:
+                    stored["certificate"] = "ab" * 32
+                    await self.assert_does_not_start(nas, "another certificate")
+                logins = len(nas.logins)
+                await self.reeve.advance(2 * POLL)
+                self.assertEqual((stored["certificate"], len(nas.logins)), ("ab" * 32, logins))
+
+    async def test_a_device_that_refuses_the_login_is_not_remembered(self) -> None:
+        nas = await self.listen(is_secure=True)
+        nas.login_error = 400
+        await self.start(nas)
+        self.assertEqual(self.reeve.asked("settings.config.save"), [])
+
+    async def test_a_new_login_goes_only_to_the_nas_that_is_known(self) -> None:
+        nas = await self.listen(is_secure=True)
+        self.saved(nas, certificate=nas.certificate)
+        configured = nas.configuration | {"certificate": nas.certificate, "password": REDACTED}
+        other = await self.replaced(nas)
+
+        request = {"flowId": "Kq3x-Zw81", "userId": ID, "stepId": "nas", "answers": nas.configuration}
+        prior = {"priorStepAnswers": {"__options_flow_prior__": configured}}
+        edited = await self.reeve.call("config_flow.submit", request | prior)
+        request = {"repairFlowId": SIGN_IN, "flowId": "p0Lw_1aa", "userId": ID, "pluginInstanceId": ID, "issueId": ID}
+        request |= {"stepId": "login", "answers": {"username": nas.user, "password": nas.password}}
+        repaired = await self.reeve.call("repair_flow.submit", request | {"priorStepAnswers": {}})
+
+        self.assertEqual((edited["kind"], repaired["kind"], other.asked), ("Retry", "Retry", []))
 
     async def test_a_nas_without_https_is_told(self) -> None:
         nas = await self.listen()
@@ -407,6 +553,9 @@ class ConfigFlowTests(MainTests):
 
         self.assertEqual(new, {"kind": "Retry", "message": "Enter the password of the user."})
         self.assertEqual(known, {"kind": "Finish", "finalConfig": answers | secrets})
+        configured = nas.configuration | secrets | {"certificate": "ab" * 32}
+        kept = await self.submit("nas", answers, __options_flow_prior__=configured)
+        self.assertEqual(kept["finalConfig"]["certificate"], "ab" * 32)
         self.assertEqual(nas.asked, [])
 
     async def test_the_check_of_the_certificate_can_be_turned_off(self) -> None:
@@ -418,3 +567,4 @@ class ConfigFlowTests(MainTests):
         self.assertEqual(checked["kind"], "Retry")
         self.assertIn("turn the check off", checked["message"])
         self.assertEqual(unchecked["kind"], "Finish")
+        self.assertEqual(unchecked["finalConfig"]["certificate"], nas.certificate)

@@ -73,6 +73,9 @@ yet is under `## <plugin> Unreleased`.
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
   the version it has.
+- With the check of the certificate off, the plugin remembers the certificate of the NAS at the setup, or at the first
+  connection of an instance that exists already, and sends the password to no other device. A repair confirms a new
+  certificate.
 
 ## shelly Unreleased
 

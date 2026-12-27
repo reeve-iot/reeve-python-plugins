@@ -6,7 +6,9 @@ address with the id of the session and are in no message.
 """
 
 import asyncio
+import hashlib
 import logging
+import ssl
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Any
@@ -33,6 +35,7 @@ TIMEOUT_SECONDS = 25
 PATIENT_SECONDS = 60
 """For a NAS that worked before. Its disks may have to start first."""
 SIGN_OUT_SECONDS = 2
+CERTIFICATE_SECONDS = 15
 
 SESSION_ENDED = (106, 107)
 """The errors for a session that has expired and for one that another login replaced."""
@@ -60,6 +63,10 @@ class LoginRefused(PluginError):
     """The NAS does not accept the login, and would not accept it the next time."""
 
 
+class CertificateChanged(PluginError):
+    """The device has another certificate than the NAS had."""
+
+
 class CodeWanted(LoginRefused):
     """The login needs a one-time code, because there is no device token or the NAS does not accept it."""
 
@@ -82,6 +89,8 @@ class Nas:
     def __init__(self, configuration: Mapping[str, Any], session: aiohttp.ClientSession) -> None:
         self.scheme, self.host, self.port = _address(configuration["host"])
         self.address = f"{self.scheme}://{f'[{self.host}]' if ':' in self.host else self.host}:{self.port}"
+        self.certificate: str | None = None
+        """The SHA-256 fingerprint of the only certificate that is accepted, when nobody else vouches for it."""
         self._session = session
         self._turn = asyncio.Lock()
         self.use(configuration["username"], configuration["password"], configuration.get("deviceToken"))
@@ -156,6 +165,10 @@ class Nas:
                 "the group administrators do that."
             ) from None
         except SynologyDSMRequestException as error:
+            if isinstance(error.__cause__, aiohttp.ServerFingerprintMismatch):
+                raise CertificateChanged(
+                    f"The device at {self.address} has another certificate than the NAS had, so it gets no password."
+                ) from None
             raise PluginError(self._absence(error.__cause__)) from None
         except (
             SynologyDSMAPINotExistsException,
@@ -193,14 +206,40 @@ class Nas:
 
 @asynccontextmanager
 async def opened(configuration: Mapping[str, Any]) -> AsyncGenerator[Nas]:
-    """The NAS of a configuration. The end of the block ends the session on it."""
-    connector = aiohttp.TCPConnector(ssl=configuration["verifyCertificate"] is not False)
-    async with aiohttp.ClientSession(connector=connector) as session:
+    """The NAS of a configuration. The end of the block ends the session on it.
+
+    With the check of the certificate off, the NAS has to have the one that is known, or else the one it has now.
+    """
+    accepted: bool | aiohttp.Fingerprint = True
+    certificate = None
+    if configuration["verifyCertificate"] is False and _address(configuration["host"])[0] == "https":
+        certificate = configuration.get("certificate") or await certificate_of(configuration["host"])
+        accepted = aiohttp.Fingerprint(bytes.fromhex(certificate))
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=accepted)) as session:
         nas = Nas(configuration, session)
+        nas.certificate = certificate
         try:
             yield nas
         finally:
             await nas.close()
+
+
+async def certificate_of(entered: str) -> str:
+    """The fingerprint of the certificate that the device at the address has now, whoever signed it."""
+    _, host, port = _address(entered)
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        async with asyncio.timeout(CERTIFICATE_SECONDS):
+            _, writer = await asyncio.open_connection(host, port, ssl=context)
+    except ssl.SSLError:
+        raise PluginError(f"The NAS at {host}:{port} offers no encrypted connection there.") from None
+    except OSError:
+        raise PluginError(f"The NAS at {host}:{port} does not answer.") from None
+    certificate = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
+    writer.close()
+    return hashlib.sha256(certificate).hexdigest()
 
 
 def _address(entered: str) -> tuple[str, str, int]:
