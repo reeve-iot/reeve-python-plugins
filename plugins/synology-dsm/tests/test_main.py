@@ -497,6 +497,49 @@ class CertificateTests(CertificateHelpers):
         self.assertIn("another certificate", answer["message"])
         self.assertEqual((answer["kind"], other.asked), ("Retry", []))
 
+    async def test_a_refused_login_and_a_new_certificate_are_repaired_one_after_the_other(self) -> None:
+        nas = await self.listen(is_secure=True)
+        nas.login_error = 400
+        stored = self.keep(self.saved(nas))
+        instance = await self.start(nas)
+        await nas.renew(self_signed("synology"))
+        nas.login_error, nas.asked = None, []
+        cleared = self.reeve.asked("issue.clear")
+
+        told = await self.sign_in(instance, nas)
+        await self.reeve.advance(POLL)
+        self.assertIn("another certificate", told["message"])
+        self.assertEqual((nas.asked, self.reeve.asked("issue.raise")[-1]["repairFlowId"]), ([], TRUST))
+        self.assertEqual(self.reeve.asked("issue.clear"), cleared)
+        await self.trust(instance, "certificate", certificate=nas.certificate)
+        done = await self.sign_in(instance, nas)
+
+        self.assertEqual((done["kind"], stored["certificate"]), ("Finish", nas.certificate))
+        self.assertTrue(self.reeve.online[SERIAL])
+
+    async def test_nobody_gets_the_password_while_the_known_certificate_cannot_be_read(self) -> None:
+        nas = await self.listen(is_secure=True)
+        self.saved(nas)
+        self.reeve.answer("settings.config.get", reeve.HostError("The settings are away.", "INTERNAL"))
+
+        await self.assert_does_not_start(nas, "which certificate .* cannot be read")
+
+        self.assertEqual(nas.asked, [])
+
+    async def test_the_certificate_is_named_when_the_other_device_falls_silent(self) -> None:
+        nas = await self.listen(is_secure=True)
+        self.keep(self.saved(nas, certificate=nas.certificate))
+        instance = await self.start(nas, certificate=nas.certificate)
+        other = await self.replaced(nas, instance)
+
+        await other.close()
+        await self.reeve.advance(POLL)
+
+        self.assertRegex((await self.health(instance))["message"], "another certificate.*does not answer")
+        await nas.listen()
+        await self.reeve.advance(2 * POLL)
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
     async def test_a_new_certificate_is_no_reason_to_forget_the_known_one(self) -> None:
         nas = await self.listen(is_secure=True)
         for error in (True, False):

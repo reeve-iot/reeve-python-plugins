@@ -109,6 +109,10 @@ class SynologyDsm(PollingPlugin):
         except CertificateProblem as problem:
             await self._report_certificate(problem)
             raise
+        except reeve.PluginError as error:
+            if self.stranger:
+                raise reeve.PluginError(f"{self.stranger} {error.message}") from None
+            raise
         await self._report_certificate(None)
         await self._report_login(refusal)
 
@@ -126,10 +130,17 @@ class SynologyDsm(PollingPlugin):
 
         The certificate that the instance knows is not forgotten when there is none, or when nobody can tell.
         """
+        if not is_pinned(self.settings):
+            return self.settings
         try:
             stored: Mapping[str, Any] = await _load(self.host, await self._instance_id())
         except reeve.HostError as error:
             _log.debug("The configuration could not be read: %s", error.message)
+            if self.known_certificate is None:
+                raise reeve.PluginError(
+                    "The saved configuration, which tells which certificate the NAS had, cannot be read. So the NAS "
+                    "gets no password yet."
+                ) from None
             stored = self.settings
         if not stored.get(FINGERPRINT):
             stored = with_certificate(stored, self.known_certificate)
@@ -189,16 +200,15 @@ class SynologyDsm(PollingPlugin):
             await self.host.issue_raise(issue)
         self.stranger = stranger
 
-    async def trust(self, configuration: Mapping[str, Any]) -> None:
-        """Goes on with the certificate of this configuration, which was saved."""
+    async def go_on(self, configuration: Mapping[str, Any]) -> None:
+        """Goes on with a configuration that was saved."""
         self.settings, self.is_open = configuration, False
         await self.update()
 
-    async def sign_in(self, configuration: Mapping[str, Any]) -> None:
-        """Goes on with the login of this configuration, which was saved."""
-        self.settings = configuration
-        self.nas.use(configuration["username"], configuration["password"], configuration.get("deviceToken"))
-        await self.update()
+    async def doubt(self, problem: CertificateProblem) -> None:
+        """Looks at the NAS again at the next refresh, which it would not do while the login is refused."""
+        self.is_open = False
+        await self._report_certificate(problem)
 
     async def _use(self, configuration: Mapping[str, Any]) -> None:
         """Ends the connection that was used before once there is another one."""
@@ -311,11 +321,13 @@ class SynologyDsm(PollingPlugin):
         try:
             login = await _sign_in({**configuration, "verifyCertificate": verify}, answers["code"] if is_code else None)
         except reeve.PluginError as error:
+            if instance is not None and isinstance(error, CertificateProblem):
+                await instance.doubt(error)
             return _instead(error)
         configuration |= login
         await _save(host, instance_id, configuration)
         if instance is not None:
-            await instance.sign_in({**configuration, "verifyCertificate": verify})
+            await instance.go_on({**configuration, "verifyCertificate": verify})
         return flows.finish()
 
     @classmethod
@@ -342,7 +354,7 @@ class SynologyDsm(PollingPlugin):
         saved = with_certificate(saved, Certificate(certificate))
         await _save(host, instance_id, saved)
         if instance is not None:
-            await instance.trust({**saved, "verifyCertificate": False})
+            await instance.go_on({**saved, "verifyCertificate": False})
         return flows.finish()
 
 
@@ -371,7 +383,7 @@ async def _sign_in(configuration: Mapping[str, Any], code: str | None) -> dict[s
 
 def _instead(error: reeve.PluginError, *, allow_back: bool = False) -> FlowSubmitResponse:
     """What follows a login that did not work."""
-    if isinstance(error, CertificateChanged):
+    if isinstance(error, CertificateProblem):
         return flows.retry(f"{error.message} Confirm the certificate with the repair of that problem first.")
     if not isinstance(error, CodeWanted):
         return flows.retry(error.message)
