@@ -10,7 +10,7 @@ import logging
 import ssl
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
-from typing import Any
+from typing import Any, override
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -109,6 +109,23 @@ class _Library(SynologyDSM):
         return await library.post(api, method, params, **kwargs)
 
 
+class _Pin(aiohttp.Fingerprint):
+    """Remembers that a device had another certificate.
+
+    When a name has several addresses, the error of the last one is all that is told, which can be that it is silent.
+    """
+
+    has_failed = False
+
+    @override
+    def check(self, transport: asyncio.Transport) -> None:
+        try:
+            super().check(transport)
+        except aiohttp.ServerFingerprintMismatch:
+            self.has_failed = True
+            raise
+
+
 class Nas:
     """Asks a NAS one thing at a time and signs in when it has to, but never twice with a refused login."""
 
@@ -117,6 +134,7 @@ class Nas:
         self.address = f"{self.scheme}://{f'[{self.host}]' if ':' in self.host else self.host}:{self.port}"
         self.certificate: Certificate | None = None
         """The only one that is accepted, when the check is off."""
+        self.pin: _Pin | None = None
         self._session = session
         self._turn = asyncio.Lock()
         self.use(configuration["username"], configuration["password"], configuration.get("deviceToken"))
@@ -142,6 +160,8 @@ class Nas:
         """Does `work`, which uses the library, with a session."""
         with self._explaining():
             async with asyncio.timeout(seconds), self._turn:
+                if self.pin is not None:
+                    self.pin.has_failed = False
                 try:
                     return await work()
                 except SynologyDSMNotLoggedInException:
@@ -152,6 +172,10 @@ class Nas:
                     await self.library.logout()
                 await self._sign_in(code)
                 return await work()
+
+    @property
+    def has_other_certificate(self) -> bool:
+        return self.pin is not None and self.pin.has_failed
 
     async def close(self) -> None:
         with suppress(SynologyDSMException, TimeoutError, *FOREIGN):
@@ -184,6 +208,8 @@ class Nas:
         try:
             yield
         except TimeoutError:
+            if self.has_other_certificate:
+                raise _changed(self.address) from None
             raise PluginError(f"The NAS at {self.address} does not answer in time.") from None
         except SynologyDSMAPIInsufficientPrivilegeException:
             raise PluginError(
@@ -191,7 +217,7 @@ class Nas:
                 "the group administrators do that."
             ) from None
         except SynologyDSMRequestException as error:
-            if isinstance(error.__cause__, aiohttp.ServerFingerprintMismatch):
+            if self.has_other_certificate:
                 raise _changed(self.address) from None
             raise PluginError(self._absence(error.__cause__)) from None
         except FOREIGN:
@@ -228,7 +254,7 @@ async def opened(configuration: Mapping[str, Any]) -> AsyncGenerator[Nas]:
     With the check of the certificate off, the NAS has to have the one that is remembered or its renewal. Without a
     remembered one it is the one that the NAS has now.
     """
-    accepted: bool | aiohttp.Fingerprint = True
+    pin = None
     certificate = None
     if is_pinned(configuration):
         scheme, host, port = _address(configuration["host"])
@@ -236,10 +262,10 @@ async def opened(configuration: Mapping[str, Any]) -> AsyncGenerator[Nas]:
             certificate = await asyncio.to_thread(accept, host, port, remembered(configuration))
         if certificate is None:
             raise _changed(f"{scheme}://{host}:{port}")
-        accepted = aiohttp.Fingerprint(bytes.fromhex(certificate.fingerprint))
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=accepted)) as session:
+        pin = _Pin(bytes.fromhex(certificate.fingerprint))
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=pin or True)) as session:
         nas = Nas(configuration, session)
-        nas.certificate = certificate
+        nas.certificate, nas.pin = certificate, pin
         try:
             yield nas
         finally:
