@@ -8,6 +8,7 @@ message of a pairing.
 import asyncio
 import hashlib
 import logging
+import re
 from contextlib import suppress
 from typing import Self, cast, override
 
@@ -71,6 +72,7 @@ class Client(WebOsClient):
         if self.certificate or self.needs_encryption:
             socket = await self._encrypted()
         else:
+            self._prefer_wss = True
             socket = await super()._create_main_ws()
         tls = socket.get_extra_info("ssl_object")
         self.seen = None if tls is None else hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
@@ -106,6 +108,10 @@ class Client(WebOsClient):
                 )
         except (TimeoutError, aiohttp.ClientError) as error:
             raise WebOsTvConnectionError(f"Failed to connect to {uri}") from error
+
+
+def is_fingerprint(text: str) -> bool:
+    return re.fullmatch("[0-9a-f]{64}", text) is not None
 
 
 def is_stranger(error: WebOsTvConnectionError) -> bool:

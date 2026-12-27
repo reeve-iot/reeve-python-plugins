@@ -80,8 +80,8 @@ new address.
 
 ## Security
 
-The connection is encrypted, with a certificate that the TV made itself. The plugin remembers this certificate at the
-pairing and sends the key only to a device that has it. This means:
+The connection is encrypted. The plugin remembers the certificate of the TV at the pairing and sends the key only to a
+device that has it. This means:
 
 - Nothing proves who answers during the pairing itself. Pair the TV in a network you trust.
 - A device with another certificate gets no key, and Reeve shows a problem. A reset or an update can give the TV a new

@@ -20,10 +20,11 @@ from reeve.records import (
     RepairFlowSubmitRequest,
 )
 
-from connection import Client, Pairings, Unencrypted, absence, exposure, is_stranger
+from connection import Client, Pairings, Unencrypted, absence, exposure, is_fingerprint, is_stranger
 from devices import Tv
 
-DEVICE, SCREEN, READY = "device", "screen", "ready"
+DEVICE, SCREEN, READY, CHOICE = "device", "screen", "ready", "choice"
+LATER, ALLOW, REFUSE = "later", "allow", "refuse"
 CONFIGURED = "__options_flow_prior__"
 PAIR_AGAIN = "pair-again"
 KEY_REFUSED = "KEY_REFUSED"
@@ -47,11 +48,13 @@ class WebOsTv(PollingPlugin):
     key: str | None
     is_refused = False
     is_stranger = False
-    """Whether the device at the address has another certificate than the TV."""
+    """Whether the device that answered last has another certificate than the TV."""
     obstacle: str | None = None
     """Why the TV does not let the plugin in, although it is on."""
     away: str | None = None
     """Why there is no connection. That is the normal state of a TV most of the day and no trouble."""
+    is_unreadable = False
+    """Whether the saved certificate is no fingerprint."""
     is_unsaved: bool = False
     """Whether the certificate could not be saved, which is logged once."""
     issue: str | None = ""
@@ -84,11 +87,22 @@ class WebOsTv(PollingPlugin):
         if self.is_refused:
             return
         obstacle = away = None
+        if self.client.certificate is None and not self.client.is_connected():
+            await self._read_certificate()
+        if self.client.certificate is not None and not is_fingerprint(self.client.certificate):
+            self.is_unreadable = True
+            self.obstacle = (
+                f"The saved fingerprint of the certificate of the TV at {self.host_address} cannot be read, "
+                "so the TV gets no key."
+            )
+            self.tv.is_let_in = False
+            await self._report_issue(self.obstacle)
+            return
         try:
             async with asyncio.timeout(LET_IN_SECONDS):
                 await self.client.connect()
         except WebOsTvConnectionError as error:
-            self.is_stranger = is_stranger(error)
+            self.is_stranger = self.is_stranger or is_stranger(error)
             if self.is_stranger:
                 obstacle = (
                     f"The device at {self.host_address} has another certificate than the TV that was paired, "
@@ -115,6 +129,20 @@ class WebOsTv(PollingPlugin):
         self.obstacle, self.away = obstacle, away
         self.tv.is_let_in = obstacle is None
 
+    async def _read_certificate(self) -> None:
+        """Another replica can have remembered the certificate since this instance got its configuration."""
+        try:
+            stored = (await self._configuration())[1].get("certificate")
+        except reeve.HostError as error:
+            _log.debug("The configuration could not be read: %s", error.message)
+        else:
+            self.client.certificate = self.saved_certificate = stored or None
+
+    async def _configuration(self) -> tuple[str, dict[str, str]]:
+        instance_id = (await self.host.host_info()).get("instanceId")
+        assert instance_id is not None
+        return instance_id, (await self.host.settings_config_get({"instanceId": instance_id}))["config"]
+
     async def _remember_certificate(self) -> None:
         """Keeps that of a TV which had none before, or which was paired by a version that did not look at it.
 
@@ -125,9 +153,7 @@ class WebOsTv(PollingPlugin):
         if self.client.certificate is None or self.client.certificate == self.saved_certificate:
             return
         try:
-            instance_id = (await self.host.host_info()).get("instanceId")
-            assert instance_id is not None
-            configuration = (await self.host.settings_config_get({"instanceId": instance_id}))["config"]
+            instance_id, configuration = await self._configuration()
             if stored := configuration.get("certificate"):
                 self.saved_certificate = stored
             else:
@@ -160,13 +186,13 @@ class WebOsTv(PollingPlugin):
                     "A reset or an update can give the TV a new certificate. Then pair it again. Otherwise look which "
                     "device has the address."
                 )
-            elif self.is_refused:
+            elif self.is_refused or self.is_unreadable:
                 hint = "Pair the TV again. You need its remote control."
             else:
                 hint = "Start the repair to save it. Otherwise the TV asks again after the next start."
             issue: IssueReport = {
                 "code": KEY_REFUSED,
-                "severity": "Error" if self.is_refused or self.is_stranger else "Warning",
+                "severity": "Error" if self.is_refused or self.is_stranger or self.is_unreadable else "Warning",
                 "message": text,
                 "fixHint": hint,
                 "repairFlowId": PAIR_AGAIN,
@@ -176,12 +202,12 @@ class WebOsTv(PollingPlugin):
 
     async def use(self, key: str, certificate: str | None) -> None:
         """Goes on with a key and a certificate that were saved."""
-        if key != self.client.client_key:
+        if (key, certificate) != (self.client.client_key, self.client.certificate):
             await self.client.disconnect()
             self.client.client_key = key
             self.client.certificate = self.saved_certificate = certificate
         self.key = key
-        self.is_refused = False
+        self.is_refused = self.is_stranger = self.is_unreadable = False
         await self.update()
 
     async def health_get(self, host: reeve.Host, request: Empty, /) -> HealthReport:
@@ -201,7 +227,7 @@ class WebOsTv(PollingPlugin):
     @classmethod
     async def config_flow_submit(cls, host: reeve.Host, request: ConfigFlowSubmitRequest) -> FlowSubmitResponse:
         before = request["priorStepAnswers"]
-        answers = before[DEVICE] if request["stepId"] == SCREEN else request["answers"]
+        answers = before[DEVICE] if request["stepId"] in (SCREEN, CHOICE) else request["answers"]
         entered = {name: text for name in ("host", "wakeAddress") if (text := (answers.get(name) or "").strip())}
         choice: dict[str, Any] = {"allowUnencrypted": answers.get("allowUnencrypted") is True}
         if request["stepId"] == SCREEN:
@@ -217,8 +243,13 @@ class WebOsTv(PollingPlugin):
             IPv4Address(entered.get("wakeAddress", WHOLE_NETWORK))
         except AddressValueError:
             return flows.retry("The address for switching on has to be an IPv4 address.")
-        if CONFIGURED in before:
-            return flows.finish(before[CONFIGURED] | entered | choice)
+        if (configured := before.get(CONFIGURED)) is not None:
+            if request["stepId"] == CHOICE:
+                decided = request["answers"]["choice"]
+                choice = {} if decided == LATER else {"allowUnencrypted": decided == ALLOW}
+            elif not (choice["allowUnencrypted"] or any(map(configured.get, ("allowUnencrypted", "certificate")))):
+                return flows.next_step(_choice())
+            return flows.finish(configured | entered | choice)
         return flows.next_step(_screen(allow_back=True))
 
     @classmethod
@@ -245,7 +276,8 @@ class WebOsTv(PollingPlugin):
         instance_id = request["pluginInstanceId"]
         configuration = (await host.settings_config_get({"instanceId": instance_id}))["config"]
         key = None if instance is None or instance.is_stranger else instance.unsaved_key
-        certificate = configuration.get("certificate") or ""
+        known = None if instance is None or instance.is_stranger else instance.client.certificate
+        certificate = configuration.get("certificate") or known or ""
         is_allowed = configuration.get("allowUnencrypted", "").lower() == "true"
         if key is None:
             if request["stepId"] == READY:
@@ -294,6 +326,20 @@ def _device(
         "controls it.",
     )
     return flows.form(DEVICE, "LG webOS TV", [address, wake_address, unencrypted], description=text)
+
+
+def _choice() -> ConfigFlowStep:
+    text = (
+        "Nobody has decided yet what Reeve does when this TV offers no encryption. A TV with an old version of webOS "
+        "has none. The health of the instance says so when the TV is used without encryption today."
+    )
+    options = {
+        LATER: "Go on as today and decide later",
+        ALLOW: "Use the TV without encryption when it has none",
+        REFUSE: "Do not use the TV without encryption",
+    }
+    field = flows.field("choice", "A TV without encryption", "Select", default=LATER, options=options)
+    return flows.form(CHOICE, "A TV without encryption", [field], description=text, allow_back=True)
 
 
 def _screen(*, allow_back: bool = False) -> ConfigFlowStep:
