@@ -13,7 +13,9 @@ from importlib.metadata import packages_distributions
 import main, PIL
 distributions = packages_distributions()
 names = {name for module in sys.modules for name in distributions.get(module.partition(".")[0], [])}
-print(json.dumps([PIL.__file__, sorted(names)]))
+loaded = [module for name, module in sys.modules.items() if name.startswith("roborock.map")]
+maps = [module.__file__ for module in loaded if "__file__" in vars(module)]
+print(json.dumps([PIL.__file__, sorted(names), maps]))
 """
 
 
@@ -35,8 +37,9 @@ class PackageTests(unittest.TestCase):
         )
 
         self.assertEqual(run.stderr, "")
-        pillow, names = json.loads(run.stdout)
+        pillow, names, maps = json.loads(run.stdout)
         self.assertEqual(Path(pillow).parent, PROJECT / "PIL")
+        self.assertEqual(maps, [], "The part of the library that reads maps is not shipped")
         loaded = {name.lower().replace("_", "-").replace(".", "-") for name in names}
         self.assertIn("python-roborock", loaded)
         self.assertNotIn("pillow", locked)

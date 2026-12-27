@@ -9,9 +9,29 @@ dev = ["aioresponses", "pyright", "pytest>=9", "ruff"]
 
 [tool.reeve.notices]
 aiohttp = "../../notices/aiohttp.txt"
+python-roborock = "../../notices/python-roborock.txt"
 multidict = "../../notices/multidict.txt"
 protobuf = "../../notices/protobuf.txt"
 yarl = "../../notices/yarl.txt"
+
+[tool.leave-out.python-roborock]
+version = "7.26.1"
+directory = "roborock/map"
+files = [
+    "__init__.py",
+    "b01_grid_layers.py",
+    "b01_map_parser.py",
+    "b01_q10_map_parser.py",
+    "b01_q10_overlays.py",
+    "b01_q10_render.py",
+    "dynamic_blocks.py",
+    "dynamic_state.py",
+    "map_parser.py",
+    "proto/__init__.py",
+    "proto/b01_scmap.proto",
+    "proto/b01_scmap_pb2.py",
+    "room_colors.py",
+]
 
 [tool.uv]
 package = false

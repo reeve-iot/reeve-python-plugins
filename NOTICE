@@ -15,3 +15,6 @@ plugins/hue: homeassistant/components/hue
 plugins/synology-dsm: homeassistant/components/synology_dsm
 plugins/shelly: homeassistant/components/shelly
 plugins/roborock: homeassistant/components/roborock
+
+plugins/roborock ships the package python-roborock without its directory roborock/map, which reads and draws maps:
+the plugin shows none, and a file in it refers to a project under GPL-3.0-or-later, from which nothing is used here.

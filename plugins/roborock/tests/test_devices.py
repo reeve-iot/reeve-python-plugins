@@ -1,7 +1,7 @@
 import base64
 import zlib
 from dataclasses import replace
-from typing import Any, cast
+from typing import Any
 from unittest.mock import patch
 
 import reeve
@@ -12,7 +12,6 @@ from roborock.data.b01_q10.b01_q10_code_mappings import YXDeviceState
 from roborock.data.dyad.dyad_code_mappings import RoborockDyadStateCode
 from roborock.devices.traits.a01.device_feature import _DRYER_PRODUCT_IDS, build_force_load_dp_list  # pyright: ignore[reportPrivateUsage]
 from roborock.exceptions import RoborockException, RoborockInvalidStatus
-from roborock.map.proto.b01_scmap_pb2 import RobotMap  # pyright: ignore[reportAttributeAccessIssue, reportUnknownVariableType]
 from roborock.protocols.b01_q7_protocol import create_map_key
 from roborock.roborock_message import (
     RoborockDyadDataProtocol,
@@ -346,7 +345,7 @@ class Q10Tests(RoborockTests):
         await self.reeve.until(lambda: self.reeve.states.get("q10", {}).get("online"))
 
         robot.mqtt_channel.notify_subscribers(
-            RoborockMessage(RoborockMessageProtocol.MAP_RESPONSE, payload=q10_map(), version=b"B01")
+            RoborockMessage(RoborockMessageProtocol.MAP_RESPONSE, payload=bytes(64), version=b"B01")
         )
         robot.push_dps({122: 55})
 
@@ -567,7 +566,7 @@ class Q7Tests(RoborockTests):
             robot.mqtt_channel.notify_subscribers(
                 RoborockMessage(RoborockMessageProtocol.MAP_RESPONSE, payload=q7_map(), version=b"B01")
             )
-        self.assertRegex(log.output[0], "pictures")
+        self.assertRegex(log.output[0], "reads no maps")
         robot.values["quantity"] = 55
         await self.reeve.advance(2 * TURN)
         self.assertEqual(self.reeve.states["q7"]["batteryLevel"], 55)
@@ -688,20 +687,8 @@ def washer(duid: str, model: str = "roborock.wm.a102") -> ZeoSimulator:
     return ZeoSimulator(duid, status=unset | DEFAULT_ZEO_STATUS, product=product)
 
 
-def q10_map() -> bytes:
-    """A map packet of ten by ten cells without rooms. Its layout is one LZ4 block that is not compressed."""
-    layout = bytes(100) + b"\x01\x00"
-    block = bytes([0xF0, len(layout) - 15]) + layout
-    header = b"\x01\x01" + bytes(5) + b"\x00\x0a\x00\x0a" + bytes(16) + len(block).to_bytes(2, "big")
-    return header + block
-
-
 def q7_map() -> bytes:
-    """A map of ten by ten cells, in the packing in which a Q7 sends it."""
-    content: Any = RobotMap()
-    content.mapHead.sizeX = content.mapHead.sizeY = 10
-    content.mapData.mapData = bytes(100)
-    frame = cast("bytes", content.SerializeToString())
-    packed = pad(zlib.compress(frame).hex().encode(), 16)
+    """Something in the packing in which a Q7 sends a map."""
+    packed = pad(zlib.compress(b"a map").hex().encode(), 16)
     key = create_map_key("q7_sn", "roborock.vacuum.sc01").key
     return base64.b64encode(AES.new(key, AES.MODE_ECB).encrypt(packed))

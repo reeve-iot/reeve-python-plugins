@@ -51,6 +51,20 @@ build/tools/reeve-plugindev pack --manifest plugins/blebox/reeve-plugin.json \
     --out build/blebox-package --unsigned
 ```
 
+A plugin can leave a directory of a package out of its builds. `[tool.leave-out.<package>]` in its `pyproject.toml` names
+it, with the version of the package and every file in it, and the plugin brings what takes its place. For such a plugin,
+`roborock` for now, remove the directory between the two steps and look at the package afterwards:
+
+```bash
+uv run --project tools tools/leave_out.py remove roborock build/roborock
+uv run --project tools tools/leave_out.py check roborock build/roborock-package/layer.tar
+uv run --project tools tools/leave_out.py run roborock build/roborock-package/layer.tar
+```
+
+`remove` fails when the package has another version or other files, so look at the new version before you change the
+table. `check` looks for the files in the package for both platforms, and `run` runs the tests of the plugin with the
+code and the packages in it. Say in `notices/<package>.txt` and in [NOTICE](NOTICE) what was left out and why.
+
 To move to another release of the SDK, change `SDK_VERSION` in both `ci.yml` and `release.yml` and the version of
 `reeve-plugin` in `pyproject.toml` of each plugin, and run `uv lock` in the directory of each plugin.
 
@@ -94,7 +108,7 @@ hints, the plugin turns off the four rules that report it, as `blebox` does.
 |---|---|
 | MIT, BSD, Apache-2.0, PSF and other permissive ones | Allowed |
 | MPL-2.0, LGPL | Allowed when the package is shipped with its source unchanged |
-| GPL | Not allowed. The integration cannot be ported here, and nothing is copied or translated from the library |
+| GPL | Not allowed, also when only a part of a package is under it: that part is [left out](#building-a-package). The integration cannot be ported here, and nothing is copied or translated from the library |
 | None stated | Look it up in the repository of the package before you go on |
 
 The build tool writes the licence texts and the addresses of the sources into the package.
