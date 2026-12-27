@@ -50,6 +50,9 @@ class Tv:
 
     def __init__(self, *, has_wss: bool = True) -> None:
         self.has_wss = has_wss
+        self.certificate = CERTIFICATE
+        self.given: list[str | None] = []
+        """The keys that were sent to it."""
         self.keys: set[str] = set()
         self.answer: asyncio.Future[bool] | None = None
         """What somebody says to the question on the screen, `None` for nobody there."""
@@ -98,7 +101,7 @@ class Tv:
         app.router.add_get("/resources/{path:.*}", self._pointer)
         self.runner = web.AppRunner(app, shutdown_timeout=0.1)
         await self.runner.setup()
-        site = web.TCPSite(self.runner, "127.0.0.1", 0, ssl_context=CERTIFICATE if self.has_wss else None)
+        site = web.TCPSite(self.runner, "127.0.0.1", 0, ssl_context=self.certificate.context if self.has_wss else None)
         await site.start()
         PORTS[WSS if self.has_wss else WS] = self.runner.addresses[0][1]
 
@@ -156,6 +159,7 @@ class Tv:
             await socket.send_json(_error(content["id"], "409 register already in progress"))
             return False
         key = content["payload"]["client-key"]
+        self.given.append(key)
         if key not in self.keys:
             self.questions += 1
             self.asks.set()

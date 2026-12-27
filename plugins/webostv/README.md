@@ -15,6 +15,7 @@ with its remote control. That gives the plugin a key, which Reeve stores as a se
 |---|---|
 | Address | The IP address or name of the TV. Give it a fixed one in the router |
 | Address for switching on | Where the Wake-on-LAN packet goes, `255.255.255.255` when it is empty. See [switching on](#switching-on) |
+| Allow a TV without encryption | Only for a TV with an old version of webOS that offers none. See [security](#security) |
 
 When the TV forgets the key, for example after a reset, it asks on its screen again by itself:
 
@@ -77,8 +78,17 @@ new address.
 
 ## Security
 
-The connection is encrypted, with a certificate that the TV made itself. The library does not check that certificate,
-so the plugin cannot tell the TV from another device that has taken its address, and that device would get the key.
+The connection is encrypted, with a certificate that the TV made itself. The plugin remembers this certificate at the
+pairing and sends the key only to a device that has it. This means:
 
-When the encrypted connection fails, the library tries the one without encryption, the only one that old versions of
-webOS have. The key then goes over the network as plain text. The key gives control over the TV and nothing else.
+- Nothing proves who answers during the pairing itself. Pair the TV in a network you trust.
+- A device with another certificate gets no key, and Reeve shows a problem. A reset or an update can give the TV a new
+  certificate. Then pair the TV again with the repair, and accept only when this TV itself asks.
+- An instance that a version before this check has made remembers the certificate at its first connection after the
+  update.
+- A TV with an old version of webOS can offer no encryption, and the key then crosses the network as plain text. The
+  plugin does that only when **Allow a TV without encryption** is on. An instance that a version before this check has
+  made goes on with such a TV, and its health says what to do. Once a TV has answered with encryption, the plugin uses
+  nothing else for it.
+
+The key gives control over the TV and nothing else.

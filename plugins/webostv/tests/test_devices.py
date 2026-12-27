@@ -29,6 +29,7 @@ class DeviceTests(unittest.IsolatedAsyncioTestCase):
             await tv.switch_on()
         self.addAsyncCleanup(tv.switch_off)
         fields = {"host": "127.0.0.1", "clientKey": tv.key(), "deviceId": DEVICE_ID, "name": "LG webOS TV OLED"}
+        fields["certificate"] = tv.certificate.fingerprint if tv.has_wss else ""
         instance = self.reeve.create(**(fields | configuration))
         await instance.start()
         return instance
