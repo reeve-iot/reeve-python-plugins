@@ -6,6 +6,8 @@ the plugin is one HomeWizard device, which it asks for its values every 5 second
 It is a port of the Home Assistant integration `homewizard` and uses the same library,
 [`python-homewizard-energy`](https://github.com/homewizard/python-homewizard-energy).
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 Enter the IP address or name of the device. What happens next depends on the device:
