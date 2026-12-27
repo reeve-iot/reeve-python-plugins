@@ -20,7 +20,8 @@
         { "name": "clientKey", "label": "Key", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": "The TV gives it when Reeve is accepted on its screen.", "options": null },
         { "name": "deviceId", "label": "Identifier", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The TV tells it when it is paired.", "options": null },
         { "name": "name", "label": "Name", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "The model, which the TV tells when it is paired.", "options": null },
-        { "name": "mac", "label": "Hardware addresses", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "For switching on. The TV tells them when it is paired.", "options": null }
+        { "name": "mac", "label": "Hardware addresses", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "For switching on. The TV tells them when it is paired.", "options": null },
+        { "name": "certificate", "label": "Certificate", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "The SHA-256 fingerprint of the certificate of the TV. The plugin remembers it at the pairing. Empty for a TV without encryption.", "options": null }
       ],
       "discoveryMatchers": [
         { "type": "ssdp", "criteria": { "serviceType": "urn:lge-com:service:webos-second-screen:1" }, "prefill": { "host": "$candidate.metadata.address" } }

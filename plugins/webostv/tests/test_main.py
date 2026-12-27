@@ -6,17 +6,29 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from unittest.mock import patch
 
+from reeve import HostError
 from reeve.testing import Harness, Instance
 
 import main
 import simulator
+from certificate import self_signed
 from main import KEY_REFUSED, PAIR_AGAIN, WebOsTv
-from simulator import DEVICE_ID, Tv
+from simulator import CERTIFICATE, DEVICE_ID, Tv
 
 ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
 REDACTED = "***REDACTED***"
 HOST = {"host": "127.0.0.1"}
 FLOW = "Kq3x-Zw81"
+INFO = {
+    "scope": "Instance",
+    "replicaId": "one",
+    "isMultiReplica": False,
+    "grantedPermissions": ["settings"],
+    "allDeviceTypes": True,
+    "deviceTypes": [],
+    "services": [],
+    "instanceId": ID,
+}
 
 
 async def answered(submit: Callable[[], Awaitable[Any]]) -> Any:
@@ -52,8 +64,9 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         self.tv = Tv()
         self.addAsyncCleanup(self.tv.switch_off)
 
-    async def start(self, key: str) -> Instance:
-        instance = self.reeve.create(**HOST, clientKey=key, deviceId=DEVICE_ID, name="LG webOS TV OLED")
+    async def start(self, key: str, certificate: str | None = CERTIFICATE.fingerprint) -> Instance:
+        configuration = {**HOST, "clientKey": key, "deviceId": DEVICE_ID, "certificate": certificate}
+        instance = self.reeve.create(**configuration, name="LG webOS TV OLED")
         await instance.start()
         return instance
 
@@ -83,8 +96,10 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         }
         return await (self.reeve if instance is None else instance).call("repair_flow.submit", request)
 
-    def configured(self, key: str) -> dict[str, str]:
+    def configured(self, key: str, certificate: str | None = None) -> dict[str, str]:
         configuration = {**HOST, "clientKey": key, "deviceId": DEVICE_ID, "wakeAddress": "192.0.2.255"}
+        if certificate is not None:
+            configuration["certificate"] = certificate
         self.reeve.answer("settings.config.get", {"config": configuration})
         return configuration
 
@@ -124,6 +139,7 @@ class ConfigFlowTests(MainTests):
                     "deviceId": DEVICE_ID,
                     "name": "LG webOS TV OLED55C16LA",
                     "mac": "aa:bb:cc:00:00:01,aa:bb:cc:00:00:02",
+                    "certificate": CERTIFICATE.fingerprint,
                 },
             },
         )
@@ -244,7 +260,11 @@ class KeyTests(MainTests):
         [saved] = self.reeve.asked("settings.config.save")
         self.assertEqual(
             saved,
-            {"instanceId": ID, "config": configuration | {"clientKey": new}, "sensitiveFieldNames": ["clientKey"]},
+            {
+                "instanceId": ID,
+                "config": configuration | {"clientKey": new, "certificate": CERTIFICATE.fingerprint},
+                "sensitiveFieldNames": ["clientKey"],
+            },
         )
         self.assertTrue(self.reeve.online[DEVICE_ID] and self.reeve.states[DEVICE_ID]["isOn"])
         self.assertEqual(await instance.call("health.get"), {"status": "Healthy"})
@@ -360,3 +380,128 @@ class AwayTests(MainTests):
 
         self.assertFalse(self.reeve.states[DEVICE_ID]["isOn"])
         self.assertEqual((await instance.call("health.get"))["status"], "Healthy")
+
+
+class CertificateTests(MainTests):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.key = self.tv.key()
+        self.other = Tv()
+        self.other.certificate = self_signed()
+        self.addAsyncCleanup(self.other.switch_off)
+
+    async def replace_by(self, other: Tv) -> None:
+        """Another device takes the address of the TV."""
+        await self.tv.switch_off()
+        await other.switch_on()
+        await self.reeve.advance(30)
+
+    async def test_a_device_with_another_certificate_gets_no_key(self) -> None:
+        await self.tv.switch_on()
+        instance = await self.start(self.key)
+
+        await self.replace_by(self.other)
+        away, health = self.reeve.online[DEVICE_ID], await instance.call("health.get")
+        [issue] = self.reeve.asked("issue.raise")
+        ready = await instance.call("repair_flow.start", {"repairFlowId": PAIR_AGAIN})
+        await self.other.switch_off()
+        await self.tv.switch_on()
+        await self.reeve.advance(10)
+
+        self.assertEqual((self.other.given, away), ([], False))
+        self.assertEqual(health["status"], "Degraded")
+        self.assertIn("another certificate", health["message"])
+        self.assertEqual((issue["severity"], issue["repairFlowId"]), ("Error", PAIR_AGAIN))
+        self.assertIn("another certificate", issue["message"])
+        self.assertIn("another certificate", ready["description"])
+        self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"] and self.reeve.online[DEVICE_ID])
+        self.assertEqual(await instance.call("health.get"), {"status": "Healthy"})
+        self.assertEqual(self.reeve.asked("issue.clear")[-1], {"code": KEY_REFUSED})
+
+    async def test_a_device_without_encryption_gets_no_key(self) -> None:
+        await self.tv.switch_on()
+        await self.start(self.key)
+        self.other.has_wss = False
+
+        await self.replace_by(self.other)
+
+        self.assertEqual(self.other.given, [])
+        self.assertEqual(self.reeve.states[DEVICE_ID]["state"], "off")
+
+    async def test_the_repair_trusts_the_new_certificate_and_does_not_send_the_old_key(self) -> None:
+        await self.tv.switch_on()
+        instance = await self.start(self.key)
+        self.configured(self.key, CERTIFICATE.fingerprint)
+        await self.replace_by(self.other)
+        self.other.accept()
+
+        done = await self.repaired(instance, "screen")
+
+        self.assertEqual(done["kind"], "Finish")
+        [new] = self.other.keys
+        config = self.reeve.asked("settings.config.save")[-1]["config"]
+        self.assertEqual((config["clientKey"], config["certificate"]), (new, self.other.certificate.fingerprint))
+        self.assertNotIn(self.key, self.other.given)
+        self.assertTrue(self.reeve.online[DEVICE_ID])
+        self.assertEqual(await instance.call("health.get"), {"status": "Healthy"})
+
+    async def test_a_tv_that_had_encryption_is_not_paired_again_without_it(self) -> None:
+        self.configured(self.key, CERTIFICATE.fingerprint)
+        self.other.has_wss = False
+        await self.other.switch_on()
+        self.other.accept()
+
+        answer = await self.repaired(None, "screen")
+
+        self.assertEqual((answer["kind"], self.other.given), ("Next", []))
+
+    async def test_a_tv_from_before_the_update_is_remembered_at_its_first_connection(self) -> None:
+        instance = await self.start(self.key, None)
+        self.reeve.answer("host.info", INFO)
+        configuration = self.configured(self.key)
+        await self.tv.switch_on()
+        await self.reeve.advance(10)
+        self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"])
+        self.assertEqual(await instance.call("health.get"), {"status": "Healthy"})
+        [saved] = self.reeve.asked("settings.config.save")
+        config = configuration | {"certificate": CERTIFICATE.fingerprint}
+        self.assertEqual(saved, {"instanceId": ID, "config": config, "sensitiveFieldNames": ["clientKey"]})
+
+        await self.replace_by(self.other)
+        self.assertEqual(self.other.given, [])
+
+    async def test_a_certificate_that_cannot_be_saved_is_saved_later(self) -> None:
+        self.reeve.answer("host.info", INFO)
+        self.configured(self.key)
+        self.reeve.answer("settings.config.save", HostError("The settings are away.", "INTERNAL"))
+        await self.tv.switch_on()
+        await self.start(self.key, None)
+        self.assertTrue(self.reeve.online[DEVICE_ID])
+
+        self.reeve.answer("settings.config.save", {})
+        await self.reeve.advance(20)
+
+        self.assertEqual(len(self.reeve.asked("settings.config.save")), 2)
+        await self.replace_by(self.other)
+        self.assertEqual(self.other.given, [])
+
+    async def test_a_tv_that_knows_no_encryption_works_until_it_has_it(self) -> None:
+        old = Tv(has_wss=False)
+        self.addAsyncCleanup(old.switch_off)
+        await old.switch_on()
+        old.accept()
+        paired = await self.paired({"device": HOST})
+        self.assertEqual(paired["finalConfig"]["certificate"], "")
+        instance = self.reeve.create(**paired["finalConfig"])
+        await instance.start()
+        self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"])
+
+        self.reeve.answer("host.info", INFO)
+        self.reeve.answer("settings.config.get", {"config": paired["finalConfig"]})
+        await old.switch_off()
+        old.has_wss = True
+        await old.switch_on()
+        await self.reeve.advance(10)
+
+        [saved] = self.reeve.asked("settings.config.save")
+        self.assertEqual(saved["config"]["certificate"], CERTIFICATE.fingerprint)

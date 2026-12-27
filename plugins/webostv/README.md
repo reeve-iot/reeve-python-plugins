@@ -77,8 +77,15 @@ new address.
 
 ## Security
 
-The connection is encrypted, with a certificate that the TV made itself. The library does not check that certificate,
-so the plugin cannot tell the TV from another device that has taken its address, and that device would get the key.
+The connection is encrypted, with a certificate that the TV made itself. The plugin remembers this certificate at the
+pairing and sends the key only to a device that has it. This means:
 
-When the encrypted connection fails, the library tries the one without encryption, the only one that old versions of
-webOS have. The key then goes over the network as plain text. The key gives control over the TV and nothing else.
+- Nothing proves who answers during the pairing itself. Pair the TV in a network you trust.
+- A device with another certificate gets no key, and Reeve shows a problem. A reset or an update can give the TV a new
+  certificate. Then pair the TV again with the repair, and accept only when this TV itself asks.
+- An instance that a version before this check has made remembers the certificate at its first connection after the
+  update.
+- A TV with an old version of webOS that has no encryption gets the key as plain text, so use it only in a network you
+  trust. As soon as it answers with encryption once, the plugin uses nothing else for it.
+
+The key gives control over the TV and nothing else.

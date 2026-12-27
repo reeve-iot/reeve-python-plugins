@@ -6,10 +6,14 @@ message of a pairing.
 """
 
 import asyncio
+import hashlib
 import logging
+from typing import override
 
 import aiohttp
+from aiohttp import ClientWebSocketResponse, Fingerprint
 from aiowebostv import WebOsClient, WebOsTvConnectionError, WebOsTvPairError
+from aiowebostv.webos_client import MAIN_WS_MAX_MSG_SIZE, WSS_PORT
 from reeve import PluginError
 
 PAIRING_SECONDS = 170
@@ -20,6 +24,52 @@ UNCOLLECTED_SECONDS = 60
 logging.getLogger("aiowebostv").setLevel(logging.INFO)
 
 
+class Client(WebOsClient):
+    """The library accepts any certificate, and goes on without encryption when a TV has none.
+
+    Here a TV whose certificate is known has to have that one, which is checked before anything is sent.
+    """
+
+    def __init__(
+        self, host: str, key: str | None = None, *, certificate: str | None = None, needs_encryption: bool = False
+    ) -> None:
+        super().__init__(host, key)
+        self.certificate = certificate
+        """The SHA-256 fingerprint in hexadecimal digits, `None` for a TV that never had one."""
+        self.needs_encryption = needs_encryption
+        self.seen: str | None = None
+        """The certificate of the last connection."""
+
+    @override
+    async def _create_main_ws(self) -> ClientWebSocketResponse:
+        if self.certificate or self.needs_encryption:
+            socket = await self._ws_connect(f"wss://{self.host}:{WSS_PORT}", MAIN_WS_MAX_MSG_SIZE)
+        else:
+            socket = await super()._create_main_ws()
+        tls = socket.get_extra_info("ssl_object")
+        self.seen = None if tls is None else hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
+        return socket
+
+    @override
+    async def _ws_connect(self, uri: str, max_msg_size: int) -> ClientWebSocketResponse:
+        if not self.certificate or not uri.startswith("wss:"):
+            return await super()._ws_connect(uri, max_msg_size)
+        assert self.client_session is not None
+        expected = Fingerprint(bytes.fromhex(self.certificate))
+        try:
+            async with asyncio.timeout(self.timeout_connect):
+                return await self.client_session.ws_connect(
+                    uri, heartbeat=self.heartbeat, ssl=expected, max_msg_size=max_msg_size
+                )
+        except (TimeoutError, aiohttp.ClientError) as error:
+            raise WebOsTvConnectionError(f"Failed to connect to {uri}") from error
+
+
+def is_stranger(error: WebOsTvConnectionError) -> bool:
+    """Whether the device has another certificate than the TV."""
+    return isinstance(error.__cause__, aiohttp.ServerFingerprintMismatch)
+
+
 def absence(host: str, error: WebOsTvConnectionError) -> str:
     """Why there is no connection to a TV."""
     if isinstance(error.__cause__, aiohttp.ClientConnectionError | TimeoutError):
@@ -27,9 +77,9 @@ def absence(host: str, error: WebOsTvConnectionError) -> str:
     return f"The device at {host} does not answer like an LG webOS TV that is ready."
 
 
-async def pair(host: str) -> dict[str, str]:
+async def pair(host: str, needs_encryption: bool) -> dict[str, str]:
     """Lets the TV ask on its screen, and gives the configuration that belongs to the TV once somebody has accepted."""
-    client = WebOsClient(host)
+    client = Client(host, needs_encryption=needs_encryption)
     try:
         async with asyncio.timeout(PAIRING_SECONDS):
             await client.connect()
@@ -38,6 +88,7 @@ async def pair(host: str) -> dict[str, str]:
             "deviceId": client.tv_info.hello["deviceUUID"],
             "name": " ".join(["LG webOS TV", client.tv_info.system.get("modelName", "")]).strip(),
             "mac": ",".join(client.mac_addresses.values()),
+            "certificate": client.seen or "",
         }
     except WebOsTvPairError:
         raise PluginError(f"The TV at {host} was not told to accept Reeve. Try again and accept it.") from None
@@ -58,11 +109,11 @@ class Pairings:
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task[dict[str, str]]] = {}
 
-    def result(self, flow: str, host: str) -> dict[str, str] | None:
+    def result(self, flow: str, host: str, *, needs_encryption: bool = False) -> dict[str, str] | None:
         """What `pair` gave or raised, and `None` while the TV still asks. The first call for a flow starts it."""
         task = self._tasks.get(flow)
         if task is None:
-            task = self._tasks[flow] = asyncio.create_task(pair(host))
+            task = self._tasks[flow] = asyncio.create_task(pair(host, needs_encryption))
             task.add_done_callback(lambda done: self._keep_for_a_while(flow, done))
         if not task.done():
             return None
