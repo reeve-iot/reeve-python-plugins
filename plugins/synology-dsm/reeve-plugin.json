@@ -19,7 +19,8 @@
         { "name": "username", "label": "User name", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "A user of the NAS in the group administrators.", "options": null },
         { "name": "password", "label": "Password", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": null, "options": null },
         { "name": "deviceToken", "label": "Device token", "type": "Password", "required": false, "sensitive": true, "defaultValue": null, "description": "The NAS gives it for a one-time code, so that it does not ask for another one. Empty for a user without two-factor authentication.", "options": null },
-        { "name": "verifyCertificate", "label": "Check the certificate", "type": "Boolean", "required": false, "sensitive": false, "defaultValue": "true", "description": "A NAS mostly makes its certificate itself, which no check accepts. With the check off the connection is encrypted, but another device could pose as the NAS.", "options": null }
+        { "name": "verifyCertificate", "label": "Check the certificate", "type": "Boolean", "required": false, "sensitive": false, "defaultValue": "true", "description": "A NAS mostly makes its certificate itself, which no check accepts. With the check off Reeve remembers the certificate and accepts no other one.", "options": null },
+        { "name": "certificate", "label": "Certificate", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "The SHA-256 fingerprint of the certificate that the NAS had at the setup. Only with the check off.", "options": null }
       ],
       "discoveryMatchers": [
         { "type": "ssdp", "criteria": { "serviceType": "urn:schemas-upnp-org:device:Basic:1", "serverPattern": "^Synology/DSM" }, "prefill": { "host": "$candidate.metadata.address" } }
