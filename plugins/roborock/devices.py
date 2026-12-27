@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from abc import abstractmethod
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -42,6 +42,7 @@ from roborock.data.b01_q7 import (
 )
 from roborock.data.b01_q10.b01_q10_code_mappings import B01_Q10_DP, YXCleanType, YXDeviceState, YXFanLevel, YXFault
 from roborock.data.code_mappings import RoborockEnum
+from roborock.data.v1.v1_clean_modes import CleaningMode, get_cleaning_mode_parameters
 from roborock.data.v1.v1_code_mappings import CleanFluidStatus
 from roborock.data.v1.v1_containers import StatusField, StatusV2
 from roborock.devices.traits.a01 import (
@@ -63,7 +64,8 @@ from roborock.exceptions import (
 from roborock.roborock_message import RoborockB01Props, RoborockDyadDataProtocol, RoborockZeoProtocol
 from roborock.roborock_typing import RoborockB01Q7Methods, RoborockCommand
 
-from household import Appliance
+from connection import HOME
+from household import Appliance, Unconfirmed, confirm
 
 type Reading = float | bool | str | datetime | None
 
@@ -277,7 +279,10 @@ VACUUM: list[Property[PropertiesApi]] = [
         "Cleaning mode",
         lambda api: api.status.current_cleaning_mode_name,
         lambda api: api.status.cleaning_mode_options,
-        lambda api, value: api.status.set_cleaning_mode(value),
+        lambda api, value: api.command.send(
+            RoborockCommand.SET_CLEAN_MOTOR_MODE,
+            get_cleaning_mode_parameters(CleaningMode(value), api.device_features),
+        ),
     ),
     _setting(
         "mopIntensity",
@@ -625,7 +630,7 @@ class Unit[T](reeve.devices.Device):
     async def set(self, key: str, value: Value) -> None: ...
 
     async def tell(self, order: Awaitable[object], is_done: Callable[[], bool]) -> None:
-        """Gives the device an order. Most answer it. `is_done` says whether the state shows it."""
+        """Gives the device an order. `is_done` says whether the state shows it, for one that answers nothing."""
         await order
 
     async def write(self, values: Mapping[str, Any]) -> None:
@@ -677,6 +682,17 @@ class Vacuum(Unit[PropertiesApi]):
             _log.warning("%s cannot be reached in the home network, so the cloud is used.", self.name)
         self._is_cloud_known = not self.device.is_local_connected
 
+    def name_rooms(self, places: Collection[str]) -> None:
+        """Has the next reading ask again for the names of rooms when they are missing for the place of the vacuum.
+
+        The library asks once for each room and does not do it again.
+        """
+        rooms = self.api.rooms
+        if (rooms._shared_device_uid or HOME) in places:  # pyright: ignore[reportPrivateUsage]
+            rooms._discovered_iot_ids.clear()  # pyright: ignore[reportPrivateUsage]
+            self._rooms_read_in = None
+            self.hurry()
+
     async def _read_rooms(self) -> None:
         try:
             await self.api.rooms.refresh()
@@ -726,18 +742,25 @@ class Vacuum(Unit[PropertiesApi]):
             case "vacuum.command", "start":
                 await self._start()
             case "vacuum.command", str(verb) if verb in COMMANDS:
-                await self.api.command.send(COMMANDS[verb])
+                await self._send(COMMANDS[verb])
             case "vacuum.fanSpeed", str(speed) if speed in self._speeds:
-                await self.api.command.send(RoborockCommand.SET_CUSTOM_MODE, [self._speeds[speed]])
+                await self._send(RoborockCommand.SET_CUSTOM_MODE, [self._speeds[speed]])
             case "vacuum.selectedAreas", list(rooms) if set(rooms) <= self.rooms.keys():
                 self._has_new_selection |= rooms != self.selected
                 self.selected = rooms
             case _:
                 raise self.cannot_set(key)
 
+    @override
+    async def tell(self, order: Awaitable[object], is_done: Callable[[], bool]) -> None:
+        confirm(await order)
+
+    async def _send(self, command: RoborockCommand, params: list[Any] | None = None) -> None:
+        confirm(await self.api.command.send(command, params))
+
     async def _start(self) -> None:
         """Goes on with a cleaning that was interrupted, unless other rooms were chosen since."""
-        status, send = self.api.status, self.api.command.send
+        status, send = self.api.status, self._send
         if status.in_returning == 1 and not self._has_new_selection:
             await send(RoborockCommand.APP_CHARGE)
         elif status.in_cleaning in RESUMING and not self._has_new_selection:
@@ -821,7 +844,7 @@ class Q10Vacuum(Unit[Q10PropertiesApi]):
         try:
             await self._ask(is_done)
         except RoborockException:
-            raise PluginError(f"{self.name} did not confirm the command. It may still follow it.") from None
+            raise Unconfirmed("The state does not show it") from None
 
     @property
     def _activity(self) -> str | None:
@@ -1062,5 +1085,7 @@ def _explaining(name: str) -> Generator[None]:
         raise PluginError(f"{name} cannot do that at the moment.") from None
     except RoborockUnsupportedFeature:
         raise PluginError(f"{name} does not support that.", "NOT_SUPPORTED") from None
+    except Unconfirmed:
+        raise PluginError(f"{name} did not confirm the command. It may still follow it.") from None
     except RoborockException:
         raise PluginError(f"{name} did not take the command.") from None

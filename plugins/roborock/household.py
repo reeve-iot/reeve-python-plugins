@@ -12,7 +12,7 @@ import asyncio
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any, override
+from typing import Any, cast, override
 from weakref import WeakSet
 
 from roborock.data import HomeData, HomeDataDevice, HomeDataProduct, RoborockCategory, UserData
@@ -27,7 +27,7 @@ from roborock.devices.transport.channel import Channel
 from roborock.devices.transport.local_channel import LocalChannel, LocalSession
 from roborock.devices.transport.mqtt_channel import MqttChannel, create_mqtt_channel
 from roborock.diagnostics import Diagnostics
-from roborock.exceptions import RoborockException
+from roborock.exceptions import RoborockException, RoborockUnsupportedFeature
 from roborock.mqtt.health_manager import HealthManager
 from roborock.mqtt.roborock_session import RoborockMqttSession
 from roborock.mqtt.session import MqttParams, MqttQos, MqttSession, MqttSessionException, MqttSessionUnauthorized
@@ -39,7 +39,35 @@ from roborock.web_api import UserWebApiClient
 REFUSAL_PAUSE_SECONDS = 6 * 60 * 60
 """How long the broker is left alone after it refused the sign-in. The library waits as long when that happens later."""
 FAILURES = {"fail", "failed", "error"}
-"""Results of a Q7 that are no success, although the code of the answer says so."""
+"""Results that are no success, although the answer has no error. Some devices give them in a list."""
+
+
+class Unconfirmed(RoborockException):
+    """The answer to a command says neither that it was done nor that it was not."""
+
+
+def confirm(result: object) -> None:
+    """Fails for an answer of a vacuum in the home network that does not say that the command was done.
+
+    The library gives an empty record for the bare word "ok". An empty list and numbers from 0 up count as done too.
+    """
+    check(result)
+    if result == ["unknown_method"]:
+        raise RoborockUnsupportedFeature("The device does not know the command")
+    parts = cast("list[object]", result) if isinstance(result, list) else [result]
+    if result != {} and not all(map(_is_success, parts)):
+        raise Unconfirmed("The device answered something else")
+
+
+def _is_success(part: object) -> bool:
+    return part == "ok" or (isinstance(part, int) and part is not False and part >= 0)
+
+
+def check(result: object) -> None:
+    """Fails for an answer to a command that says it was not done."""
+    for word in cast("list[object]", result) if isinstance(result, list) else [result]:
+        if isinstance(word, str) and word.lower() in FAILURES:
+            raise RoborockException("The device says that it failed")
 
 
 class Broker(MqttSession):
@@ -149,8 +177,7 @@ class Q7Channel(Q7RpcChannel):
         except Exception as error:
             raise RoborockException(f"A message could not be read: {type(error).__name__}") from error
         result = answer.get("result") if isinstance(answer, dict) else answer
-        if isinstance(result, str) and result.lower() in FAILURES:
-            raise RoborockException("The device says that it failed")
+        check(result)
         return answer
 
 
@@ -208,7 +235,8 @@ class Household(DeviceManager):
             case "B01", _ if "sc" in model:
                 return self._q7(info, product, mqtt)
             case _:
-                self.unsupported.append((info.name, product.model))
+                if (info.name, product.model) not in self.unsupported:
+                    self.unsupported.append((info.name, product.model))
                 raise UnsupportedDeviceError(product.model)
 
     def _vacuum(

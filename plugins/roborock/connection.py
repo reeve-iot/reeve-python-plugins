@@ -13,7 +13,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Generator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Self, TypedDict, override
@@ -44,8 +44,12 @@ HOME_INTERVAL_SECONDS = 40 * 60
 """The least time between two requests for the list of devices, over restarts too. Roborock blocks an address that asks
 too often, and the library allows itself 5 requests in an hour and 40 in a day."""
 
-UNANSWERED_REQUESTS = 3
-"""How many of these may stay without an answer in that time, because the start was given up or the process ended."""
+UNANSWERED_REQUESTS = 2
+"""How many of these may stay without an answer in that time, because the start was given up or the process ended. Two
+such times can lie within an hour."""
+DAY_SECONDS = 24 * 60 * 60
+DAILY_REQUESTS = 40
+"""How many requests there may be in a day, those for the names of rooms included."""
 
 SERVERS = {
     "us": "https://usiot.roborock.com",
@@ -57,6 +61,11 @@ SERVERS = {
 
 NO_ACCOUNT = "Roborock knows no account with this e-mail address there. Check the address and the region."
 TOO_OFTEN = "Roborock was asked too often. Wait an hour before you try again."
+ASKED_ALL_DAY = (
+    f"The cloud of Roborock was asked {DAILY_REQUESTS} times in a day, and it blocks an address that asks too often. "
+    "The plugin asks again as soon as a day has passed since the first of them."
+)
+GOES_ON = "New devices and names of rooms can be missing until then."
 NOT_STORED = (
     "Reeve cannot store when Roborock was asked, so the plugin does not ask for the devices: "
     "Roborock blocks an address that asks too often."
@@ -75,7 +84,12 @@ REASONS: dict[type[RoborockException], str] = {
     RoborockTooFrequentCodeRequests: TOO_OFTEN,
 }
 
+HOME = "home"
+"""The place of the rooms that are not of a shared device."""
+
 _KEY = "devices"
+_OLD_KEY = "account"
+"""Where an earlier version kept the keys of the devices."""
 
 _log = logging.getLogger(__name__)
 logging.getLogger("roborock").setLevel(logging.WARNING)
@@ -178,12 +192,17 @@ class Store(Cache):
         self._home = _never()
         self._rooms: dict[str, Asked] = {}
         self._names: dict[str, list[dict[str, Any]]] = {}
+        self._requests: list[float] = []
         self._saved = ""
         self._saving = asyncio.Lock()
         self._asking = asyncio.Lock()
         self._is_away = False
         self.failure = ""
         """What went wrong when the list of devices was last asked for."""
+        self.is_list_old = False
+        """Whether the list of devices was not asked for because of the limit of a day."""
+        self.unnamed: set[str] = set()
+        """The places whose names of rooms are not known for that reason."""
 
     @override
     async def get(self) -> CacheData:
@@ -194,6 +213,8 @@ class Store(Cache):
         self._data = value
 
     async def load(self) -> None:
+        with suppress(HostError):
+            await self._host.storage_delete({"key": _OLD_KEY})
         stored = await self._host.storage_read_open({"key": _KEY})
         if not stored["found"]:
             return
@@ -203,6 +224,7 @@ class Store(Cache):
             self.failure = record["failure"]
             self._rooms = record["rooms"]
             self._names = record["names"]
+            self._requests = record.get("requests", [])
             self._data = CacheData.from_dict(record["devices"])
 
     async def save(self) -> bool:
@@ -214,6 +236,7 @@ class Store(Cache):
                 "failure": self.failure,
                 "rooms": self._rooms,
                 "names": self._names,
+                "requests": self._requests,
                 "devices": self._data.as_dict(),
             }
             text = json.dumps(record)
@@ -233,7 +256,23 @@ class Store(Cache):
 
     @property
     def may_ask(self) -> bool:
+        return self.is_due and self.has_requests_left
+
+    @property
+    def is_due(self) -> bool:
         return _may_ask(self._home)
+
+    @property
+    def is_behind(self) -> bool:
+        return self.is_list_old or bool(self.unnamed)
+
+    @property
+    def has_requests_left(self) -> bool:
+        return len(self._requests_of_today()) < DAILY_REQUESTS
+
+    def _requests_of_today(self) -> list[float]:
+        now = time.time()
+        return [moment for moment in self._requests if abs(now - moment) < DAY_SECONDS]
 
     async def ask_home(self) -> bool:
         """Notes that the list of devices is asked for now. It must not be when this says no."""
@@ -254,7 +293,9 @@ class Store(Cache):
         """The names of the rooms of the home or of a shared device, asked for as rarely as the devices."""
         async with self._asking:
             asked = self._rooms.setdefault(place, _never())
-            if _may_ask(asked) and await self._note(asked):
+            if _may_ask(asked) and not self.has_requests_left and place not in self._names:
+                self.unnamed.add(place)
+            if _may_ask(asked) and self.has_requests_left and await self._note(asked):
                 try:
                     self._names[place] = [room.as_dict() for room in await ask()]
                 except Exception:
@@ -265,14 +306,16 @@ class Store(Cache):
         return [HomeDataRoom.from_dict(room) for room in self._names.get(place, [])]
 
     async def _note(self, asked: Asked) -> bool:
-        before = asked.copy()
+        before, requests = asked.copy(), self._requests
         if not _is_recent(asked["triedAt"]):
             asked["unanswered"] = 0
         asked["triedAt"] = time.time()
         asked["unanswered"] += 1
+        self._requests = [*self._requests_of_today(), asked["triedAt"]]
         is_stored = await self.save()
         if not is_stored:
             asked.update(before)
+            self._requests = requests
         return is_stored
 
 
@@ -287,7 +330,8 @@ def _may_ask(asked: Asked) -> bool:
 
 
 def _is_recent(moment: float) -> bool:
-    return 0 <= time.time() - moment < HOME_INTERVAL_SECONDS
+    """A clock that was set back makes a moment lie in the future, which is no reason to ask again."""
+    return abs(time.time() - moment) < HOME_INTERVAL_SECONDS
 
 
 class RoomNames(UserWebApiClient):
@@ -299,7 +343,7 @@ class RoomNames(UserWebApiClient):
 
     @override
     async def get_rooms(self) -> list[HomeDataRoom]:
-        return await self._store.rooms("home", super().get_rooms)
+        return await self._store.rooms(HOME, super().get_rooms)
 
     @override
     async def get_shared_device_rooms(self, device_id: str) -> list[HomeDataRoom]:
@@ -338,6 +382,7 @@ class Account:
     async def join(self, session: aiohttp.ClientSession) -> None:
         """Gets the list of devices and connects to each. One that does not answer is tried again in the background."""
         await self.close()
+        self._store.unnamed.clear()
         client = Client(self._signed_in.username, self._signed_in.server, session)
         await self._update_home(client)
         names = RoomNames(client, self._signed_in.data, self._store)
@@ -346,14 +391,23 @@ class Account:
         await self._household.discover_devices()
         self.devices = self._household.appliances
 
+    async def catch_up(self, session: aiohttp.ClientSession) -> None:
+        """Asks for the list of devices that had to wait and connects to the new ones. The others are left alone."""
+        if self._household is not None and self._store.is_list_old:
+            await self._update_home(Client(self._signed_in.username, self._signed_in.server, session))
+            await self._household.discover_devices()
+
     async def close(self) -> None:
         if self._household is not None:
             await self._household.close()
 
     async def _update_home(self, client: Client) -> None:
         known = await self._store.get()
+        self._store.is_list_old = self._store.is_due and not self._store.has_requests_left
         if not self._store.may_ask:
             if known.home_data is None:
+                if not self._store.has_requests_left:
+                    raise PluginError(ASKED_ALL_DAY)
                 minutes = HOME_INTERVAL_SECONDS // 60
                 failure = self._store.failure or "The cloud of Roborock was asked for the devices and did not answer."
                 raise PluginError(f"{failure} The plugin asks again {minutes} minutes after its last try.")

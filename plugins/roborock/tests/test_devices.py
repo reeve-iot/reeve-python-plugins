@@ -2,7 +2,7 @@ import base64
 import zlib
 from dataclasses import replace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import reeve
 from Crypto.Cipher import AES
@@ -239,6 +239,44 @@ class VacuumTests(RoborockTests):
                 with self.assertRaisesRegex(reeve.PluginError, reason):
                     await instance.command("vacuum", {"vacuum.command": verb("start")})
                 robot.recover()
+
+    async def test_a_vacuum_that_says_error_did_not_take_the_command(self) -> None:
+        robot = Vacuum()
+        _, instance = await self.start(robot)
+        for answer in (["error"], ["FAILED"], "error"):
+            for command in ("app_start", "app_pause", "set_custom_mode", "set_mop_mode", "set_clean_motor_mode"):
+                robot.custom_handlers[command] = Mock(return_value=answer)
+            with self.subTest(answer=answer):
+                for values in ({"vacuum.command": verb("start")}, {"vacuum.command": verb("pause")}):
+                    with self.assertRaisesRegex(reeve.PluginError, "Robbie did not take the command."):
+                        await instance.command("vacuum", values)
+                for setting in ({"mopRoute": "deep"}, {"cleaningMode": "mop"}):
+                    with self.assertRaisesRegex(reeve.PluginError, "Robbie did not take the command."):
+                        await self.write(instance, "vacuum", **setting)
+
+        for answer in (["ok"], "ok", [], 0, 1, [0]):
+            robot.custom_handlers["app_start"] = Mock(return_value=answer)
+            with self.subTest(answer=answer):
+                await instance.command("vacuum", {"vacuum.command": verb("start")})
+
+    async def test_an_answer_that_says_neither_is_told_as_it_is(self) -> None:
+        robot = Vacuum()
+        _, instance = await self.start(robot)
+        for answer in (["busy"], [False], [{"code": -1}], False, -1, [-1], {"code": 1}, ["ok", "busy"]):
+            robot.custom_handlers["app_start"] = Mock(return_value=answer)
+            robot.custom_handlers["set_clean_motor_mode"] = Mock(return_value=answer)
+            with self.subTest(answer=answer):
+                with self.assertRaisesRegex(
+                    reeve.PluginError, "Robbie did not confirm the command. It may still follow"
+                ):
+                    await instance.command("vacuum", {"vacuum.command": verb("start")})
+                with self.assertRaisesRegex(
+                    reeve.PluginError, "Robbie did not confirm the command. It may still follow"
+                ):
+                    await self.write(instance, "vacuum", cleaningMode="mop")
+        robot.custom_handlers["app_start"] = Mock(return_value=["unknown_method"])
+        with self.assertRaisesRegex(reeve.PluginError, "Robbie does not support that."):
+            await instance.command("vacuum", {"vacuum.command": verb("start")})
 
     async def test_a_message_of_the_vacuum_shows_at_once(self) -> None:
         robot = Vacuum()
