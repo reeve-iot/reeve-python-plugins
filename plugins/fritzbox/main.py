@@ -76,6 +76,10 @@ class FritzBox(PollingPlugin):
         except CertificateProblem as problem:
             await self._report_certificate(problem)
             raise
+        except reeve.PluginError as error:
+            if self.certificate_problem:
+                raise reeve.PluginError(f"{self.certificate_problem} {error.message}") from None
+            raise
         await self._report_certificate(None)
         await self._report_login(refused)
         if refused is not None:
@@ -109,6 +113,11 @@ class FritzBox(PollingPlugin):
             stored: Mapping[str, Any] = await _load(self.host, await self._instance_id())
         except reeve.HostError as error:
             _log.debug("The configuration could not be read: %s", error.message)
+            if self.box.certificate is None:
+                raise reeve.PluginError(
+                    "The saved configuration, which tells which certificate the FRITZ!Box had, cannot be read. So the "
+                    "box gets no login yet."
+                ) from None
             stored = self.settings
         if not stored.get(FINGERPRINT):
             stored = with_certificate(stored, self.box.certificate)
@@ -168,6 +177,11 @@ class FritzBox(PollingPlugin):
         """Uses a configuration that was saved."""
         await self.box.close()
         self.use(configuration)
+
+    async def doubt(self, problem: CertificateProblem) -> None:
+        """Looks at the box again at the next refresh, which it would not do while the login is refused."""
+        self.box.is_accepted = False
+        await self._report_certificate(problem)
 
     async def _report_login(self, refused: LoginRefused | None) -> None:
         if self.is_login_refused is (refused is not None):
@@ -269,6 +283,8 @@ class FritzBox(PollingPlugin):
         try:
             certificate = await check({**saved, "verifyCertificate": verify})
         except reeve.PluginError as error:
+            if instance is not None and isinstance(error, CertificateProblem):
+                await instance.doubt(error)
             return _retry(error)
         saved |= certificate
         await _save(host, instance_id, saved)
@@ -318,7 +334,7 @@ async def _save(host: reeve.Host, instance_id: str, configuration: dict[str, str
 
 
 def _retry(error: reeve.PluginError) -> FlowSubmitResponse:
-    if isinstance(error, CertificateChanged):
+    if isinstance(error, CertificateProblem):
         return flows.retry(f"{error.message} Confirm the certificate with the repair of that problem first.")
     return flows.retry(error.message)
 

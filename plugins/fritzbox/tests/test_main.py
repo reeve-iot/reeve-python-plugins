@@ -412,6 +412,49 @@ class CertificateTests(CertificateHelpers):
         self.assertIn("another certificate", answer["message"])
         self.assertEqual((answer["kind"], other.asked), ("Retry", 0))
 
+    async def test_a_refused_login_and_a_new_certificate_are_repaired_one_after_the_other(self) -> None:
+        box = await self.listen(is_secure=True)
+        stored = self.keep(self.saved(box))
+        instance = await self.refused(box)
+        await box.renew(self_signed("fritz.box"))
+        box.asked = 0
+        cleared = self.reeve.asked("issue.clear")
+
+        told = await self.sign_in(instance, box)
+        await self.reeve.advance(30)
+        self.assertIn("another certificate", told["message"])
+        self.assertEqual((box.asked, self.reeve.asked("issue.raise")[-1]["repairFlowId"]), (0, TRUST))
+        self.assertEqual(self.reeve.asked("issue.clear"), cleared)
+        await self.trust(instance, "certificate", certificate=box.certificate)
+        box.blocked_seconds = 0
+        done = await self.sign_in(instance, box)
+
+        self.assertEqual((done["kind"], stored["certificate"]), ("Finish", box.certificate))
+        self.assertTrue(self.reeve.online[PLUG])
+
+    async def test_nobody_gets_a_login_while_the_known_certificate_cannot_be_read(self) -> None:
+        box = await self.listen(is_secure=True)
+        self.saved(box)
+        self.reeve.answer("settings.config.get", reeve.HostError("The settings are away.", "INTERNAL"))
+
+        await self.assert_does_not_start(box, "which certificate .* cannot be read", verifyCertificate=False)
+
+        self.assertEqual(box.asked, 0)
+
+    async def test_the_certificate_is_named_when_the_other_device_falls_silent(self) -> None:
+        box = await self.listen(is_secure=True)
+        self.keep(self.saved(box, certificate=box.certificate))
+        instance = await self.start_unchecked(box, box.certificate)
+        other = await self.replaced(box, instance)
+
+        await other.close()
+        await self.reeve.advance(30)
+
+        self.assertRegex((await self.health(instance))["message"], "another certificate.*does not answer")
+        await box.listen()
+        await self.reeve.advance(60)
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
     async def test_a_new_certificate_is_no_reason_to_forget_the_known_one(self) -> None:
         box = await self.listen(is_secure=True)
         for is_away in (True, False):
