@@ -339,6 +339,27 @@ class Q10Tests(RoborockTests):
         await self.reeve.until(lambda: properties(self.reeve.states["q10"])["cleaningMode"] == "mop")
         self.assertEqual(self.reeve.states["q10"]["fanSpeed"], "Max plus")
 
+    async def test_a_code_of_a_q10_that_is_not_known_takes_the_place_of_the_old_value(self) -> None:
+        robot = Q10VacuumSimulator("q10")
+        await self.start(robot)
+        robot.push_dps({121: 8, 123: 4, 137: 3, 90: 500})
+        await self.reeve.until(lambda: self.reeve.states["q10"].get("fanSpeed") == "Max")
+        state = self.reeve.states["q10"]
+        self.assertEqual((state["activity"], properties(state)["cleaningMode"]), ("docked", "mop"))
+        self.assertNotIn(properties(state)["fault"], (None, "none"))
+
+        robot.push_dps({121: 77, 123: 77, 137: 77, 90: 4711})
+        await self.reeve.until(lambda: properties(self.reeve.states["q10"])["status"] == "unknown")
+        state = self.reeve.states["q10"]
+        self.assertEqual((state.get("activity"), state.get("fanSpeed"), state["online"]), (None, None, True))
+        self.assertEqual((properties(state)["cleaningMode"], properties(state)["fault"]), (None, "unknown (4711)"))
+
+        robot.push_dps({90: 4712})
+        await self.reeve.until(lambda: properties(self.reeve.states["q10"])["fault"] == "unknown (4712)")
+        robot.push_dps({121: 5, 90: 0})
+        await self.reeve.until(lambda: self.reeve.states["q10"].get("activity") == "cleaning")
+        self.assertEqual(properties(self.reeve.states["q10"])["fault"], "none")
+
     async def test_a_map_of_a_q10_does_no_harm(self) -> None:
         robot = Q10VacuumSimulator("q10")
         await self.start(robot)

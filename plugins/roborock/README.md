@@ -56,9 +56,10 @@ In the rest of this text a Q7 is one with such a model name. Other vacuums that 
 Roborock blocks an address that asks its cloud too often. The plugin keeps the list of devices, encrypted, and asks for
 it only when it starts, and at most every 40 minutes, however often it is restarted. The same goes for the names of
 rooms that the list lacks, which are those of a shared vacuum. Only a start that is given up before the answer came asks
-again, up to three times in 40 minutes. When Reeve cannot store the time of a question, the plugin does not ask it and
-goes on with what it knows. After you add a device in the app, restart the instance, but not within 40 minutes of its
-last start. With the known list the plugin also starts while the cloud is away.
+again, up to three times in 40 minutes. If every start is given up, that can be about 108 times a day, more than the 40
+that the library allows itself. When Reeve cannot store the time of a question, the plugin does not ask it and goes on
+with what it knows. After you add a device in the app, restart the instance, but not within 40 minutes of its last
+start. With the known list the plugin also starts while the cloud is away.
 
 ## What is ported
 
