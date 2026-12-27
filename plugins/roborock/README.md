@@ -70,9 +70,14 @@ The connection to a vacuum in the home network is direct.
 Roborock blocks an address that asks its cloud too often. The plugin keeps the list of devices, encrypted, and asks for
 it only when it starts, at most every 40 minutes and 40 times in a day, however often it is restarted. The names of
 rooms that the list lacks, which are those of a shared vacuum, count too. A start that is given up before the answer
-came may ask once more. When Reeve cannot store the time of a question, the plugin goes on with what it knows. After you
-add a device in the app, restart the instance 40 minutes or more after its last start. With the known list the plugin
-also starts while the cloud is away.
+came may ask once more. When Reeve cannot store the time of a question, the plugin goes on with what it knows.
+
+When the questions of a day are used up, the plugin goes on with the devices it knows, and the health of the instance
+says that new ones and names of rooms can be missing. It asks for them by itself as soon as it may, while the devices
+work on.
+
+After you add a device in the app, restart the instance 40 minutes or more after its last start. With the known list the
+plugin also starts while the cloud is away.
 
 ## What is ported
 
@@ -87,7 +92,10 @@ also starts while the cloud is away.
   room is chosen. Choosing other rooms and starting begins a new cleaning.
 - The rooms are those of the map in use, with their names from the app. Two rooms with the same name have their number
   behind it. The choice of rooms is forgotten when the plugin restarts.
-- The plugin takes a command to a Q10 as done when the state of the vacuum shows it, and fails it after 10 seconds.
+- The plugin takes a command to a Q10 as done when the state of the vacuum shows it, and fails it after 10 seconds. No
+  state shows **locate**, for which a sign of life is enough.
+- When the answer of a vacuum does not say that a command was done, the command fails with the remark that the vacuum
+  may still follow it.
 - What you do in the app or at a Q7 shows after up to a minute.
 
 These are properties of the vacuum, as far as the model has them. Workflows read them with the block **Get Raw Device
