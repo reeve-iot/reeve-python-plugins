@@ -9,6 +9,7 @@ dev = ["aioresponses", "pyright", "pytest>=9", "ruff"]
 
 [tool.reeve.notices]
 aiohttp = "../../notices/aiohttp.txt"
+multidict = "../../notices/multidict.txt"
 protobuf = "../../notices/protobuf.txt"
 
 [tool.uv]
