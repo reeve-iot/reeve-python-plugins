@@ -12,17 +12,16 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager, suppress
+from collections.abc import Awaitable, Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Self, override
+from functools import partial
+from typing import Any, Self, TypedDict, override
 
 import aiohttp
-from reeve import Host, PluginError
-from roborock.data import HomeData, UserData
+from reeve import Host, HostError, PluginError
+from roborock.data import HomeData, HomeDataRoom, UserData
 from roborock.devices.cache import Cache, CacheData
-from roborock.devices.device import RoborockDevice
-from roborock.devices.device_manager import DeviceManager, UserParams, create_device_manager
 from roborock.exceptions import (
     RoborockAccountDoesNotExist,
     RoborockException,
@@ -35,7 +34,9 @@ from roborock.exceptions import (
     RoborockRateLimit,
     RoborockTooFrequentCodeRequests,
 )
-from roborock.web_api import RoborockApiClient
+from roborock.web_api import RoborockApiClient, UserWebApiClient
+
+from household import Appliance, Household
 
 REQUEST_SECONDS = 10
 """How long the cloud has for all requests of one step. Reeve gives a start 30 seconds, and the devices take 15."""
@@ -144,10 +145,15 @@ def _explaining() -> Generator[None]:
         raise PluginError("The cloud of Roborock gave an answer that the plugin does not understand.") from None
 
 
+class KnownRooms(TypedDict):
+    askedAt: float
+    rooms: list[dict[str, Any]]
+
+
 class Store(Cache):
     """Keeps what the library learned about the devices, encrypted in the storage of Reeve.
 
-    It also knows when the list of devices was last asked for, so that no number of restarts asks too often.
+    It also knows when the cloud was last asked, so that no number of restarts asks too often.
     """
 
     def __init__(self, host: Host, account: str | None) -> None:
@@ -155,7 +161,10 @@ class Store(Cache):
         self._account = account
         self._data = CacheData()
         self._asked_at = 0.0
+        self._rooms: dict[str, KnownRooms] = {}
         self._saved = ""
+        self.failure = ""
+        """What went wrong when the list of devices was last asked for."""
 
     @override
     async def get(self) -> CacheData:
@@ -172,28 +181,73 @@ class Store(Cache):
         record = json.loads(gzip.decompress(base64.b64decode(stored["data"])))
         if record["account"] == self._account:
             self._asked_at = record["askedAt"]
+            self.failure = record["failure"]
+            self._rooms = record["rooms"]
             self._data = CacheData.from_dict(record["devices"])
 
     async def save(self) -> None:
-        """Writes what changed since the last time."""
-        record = {"account": self._account, "askedAt": self._asked_at, "devices": self._data.as_dict()}
+        """Writes what changed since the last time. A storage that is away does no harm but to the next start."""
+        record = {
+            "account": self._account,
+            "askedAt": self._asked_at,
+            "failure": self.failure,
+            "rooms": self._rooms,
+            "devices": self._data.as_dict(),
+        }
         text = json.dumps(record)
-        if text != self._saved:
-            data = base64.b64encode(gzip.compress(text.encode())).decode()
+        if text == self._saved:
+            return
+        data = base64.b64encode(gzip.compress(text.encode())).decode()
+        try:
             await self._host.storage_put({"key": _KEY, "data": data, "sensitive": True})
+        except HostError as error:
+            _log.warning("What is known about the devices could not be stored: %s", error.message)
+        else:
             self._saved = text
 
     @property
     def may_ask(self) -> bool:
-        return not 0 <= time.time() - self._asked_at < HOME_INTERVAL_SECONDS
+        return not _is_recent(self._asked_at)
 
-    async def asks(self) -> None:
-        """Notes a request before it is made, so that one that ends the plugin counts too."""
+    async def note_home(self, home: HomeData | None, failure: str = "") -> None:
+        """Keeps an answer to the question for the devices at once, and its time. One that was given up has neither."""
         self._asked_at = time.time()
+        self.failure = failure
+        if home is not None:
+            self._data.home_data = home
         await self.save()
 
     def allow_asking(self) -> None:
         self._asked_at = 0.0
+
+    async def rooms(self, place: str, ask: Callable[[], Awaitable[list[HomeDataRoom]]]) -> list[HomeDataRoom]:
+        """The names of the rooms of the home or of a shared device, asked for as rarely as the devices."""
+        known = self._rooms.get(place) or KnownRooms(askedAt=0, rooms=[])
+        if not _is_recent(known["askedAt"]):
+            known["askedAt"] = time.time()
+            self._rooms[place] = known
+            known["rooms"] = [room.as_dict() for room in await ask()]
+        return [HomeDataRoom.from_dict(room) for room in known["rooms"]]
+
+
+def _is_recent(moment: float) -> bool:
+    return 0 <= time.time() - moment < HOME_INTERVAL_SECONDS
+
+
+class RoomNames(UserWebApiClient):
+    """The questions for the names of rooms that the list of devices lacks. The library asks them at each start."""
+
+    def __init__(self, client: RoborockApiClient, data: UserData, store: Store) -> None:
+        super().__init__(client, data)
+        self._store = store
+
+    @override
+    async def get_rooms(self) -> list[HomeDataRoom]:
+        return await self._store.rooms("home", super().get_rooms)
+
+    @override
+    async def get_shared_device_rooms(self, device_id: str) -> list[HomeDataRoom]:
+        return await self._store.rooms(device_id, partial(super().get_shared_device_rooms, device_id))
 
 
 class Account:
@@ -207,71 +261,59 @@ class Account:
         self,
         signed_in: SignIn,
         store: Store,
-        on_ready: Callable[[RoborockDevice], None],
+        on_ready: Callable[[Appliance], None],
         on_refused: Callable[[], None],
     ) -> None:
         self._signed_in = signed_in
         self._store = store
         self._on_ready = on_ready
         self._on_refused = on_refused
-        self._joining: asyncio.Task[DeviceManager] | None = None
-        self.devices: list[RoborockDevice] | None = None
+        self._household: Household | None = None
+        self.devices: list[Appliance] | None = None
         """All supported devices, also those that did not answer yet. `None` before the list is known."""
-        self.unsupported: list[tuple[str, str]] = []
-        """The name and the model of each device that the library leaves out."""
+
+    @property
+    def unsupported(self) -> list[tuple[str, str]]:
+        return [] if self._household is None else self._household.unsupported
+
+    def is_accepted_again(self) -> bool:
+        return self._household is not None and self._household.broker.is_accepted_again()
 
     async def join(self, session: aiohttp.ClientSession) -> None:
-        """Gets the list of devices and connects to each. One that does not answer is tried again in the background.
-
-        The library refuses the whole account when a Q7 has no serial number. It needs the number only for the map, so
-        the id of the device takes its place.
-        """
-        home = await self._update_home(session)
-        listed = home.device_products
-        for device, _ in listed.values():
-            device.sn = device.sn or device.duid
-        params = UserParams(self._signed_in.username, self._signed_in.data, self._signed_in.server)
-        self._joining = asyncio.create_task(
-            create_device_manager(
-                params,
-                cache=self._store,
-                session=session,
-                ready_callback=self._on_ready,
-                mqtt_session_unauthorized_hook=self._on_refused,
-            )
-        )
-        manager = await asyncio.shield(self._joining)
-        self.devices = await manager.get_devices()
-        connected = {device.duid for device in self.devices}
-        self.unsupported = [
-            (device.name, product.model) for duid, (device, product) in listed.items() if duid not in connected
-        ]
+        """Gets the list of devices and connects to each. One that does not answer is tried again in the background."""
+        await self.close()
+        client = Client(self._signed_in.username, self._signed_in.server, session)
+        await self._update_home(client)
+        names = RoomNames(client, self._signed_in.data, self._store)
+        with _explaining():
+            self._household = Household(self._signed_in.data, names, self._store, self._on_ready, self._on_refused)
+        await self._household.discover_devices()
+        self.devices = self._household.appliances
 
     async def close(self) -> None:
-        """Waits for a `join` that was given up, whose connections nothing else would close."""
-        if self._joining is not None:
-            with suppress(RoborockException):
-                await (await self._joining).close()
+        if self._household is not None:
+            await self._household.close()
 
-    async def _update_home(self, session: aiohttp.ClientSession) -> HomeData:
+    async def _update_home(self, client: Client) -> None:
         known = await self._store.get()
         if not self._store.may_ask:
             if known.home_data is None:
-                raise PluginError("The devices of the account are not known yet. The plugin asks for them again later.")
-            return known.home_data
-        await self._store.asks()
+                minutes = HOME_INTERVAL_SECONDS // 60
+                raise PluginError(f"{self._store.failure} The plugin asks again {minutes} minutes after its last try.")
+            return
         try:
-            known.home_data = await self._ask_for_home(session)
+            home = await self._ask_for_home(client)
         except PluginError as error:
             if isinstance(error, SignInRefused):
                 self._on_refused()
+            await self._store.note_home(None, error.message)
             if known.home_data is None:
                 raise
             _log.warning("%s The plugin goes on with the devices it knows.", error.message)
-        return known.home_data
+        else:
+            await self._store.note_home(home)
 
-    async def _ask_for_home(self, session: aiohttp.ClientSession) -> HomeData:
-        client = Client(self._signed_in.username, self._signed_in.server, session)
+    async def _ask_for_home(self, client: Client) -> HomeData:
         with _explaining():
             async with asyncio.timeout(REQUEST_SECONDS):
                 return await client.get_home_data_v3(self._signed_in.data)

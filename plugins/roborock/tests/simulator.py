@@ -1,8 +1,8 @@
-"""The cloud of Roborock over HTTP, a broker that refuses, and a vacuum that listens in the home network.
+"""The cloud of Roborock over HTTP and MQTT, and a vacuum that listens in the home network.
 
 What the devices answer comes from the simulators of the device library, except for the Q7, for which it has none. Here
-they are put behind the real client of the library: the cloud and the vacuum in the home network are asked over a
-socket, and only the MQTT of the cloud is not.
+they are put behind the real client of the library, and the HTTP of the cloud and a `ListeningVacuum` are asked over a
+socket. The other devices are too when the cloud is `is_wired`. Otherwise their messages do not go through the broker.
 """
 
 import asyncio
@@ -10,10 +10,11 @@ import json
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+from functools import partial
 from struct import Struct
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zlib import crc32
 
 from aiohttp import web
@@ -21,31 +22,133 @@ from Crypto.Util.Padding import unpad
 from pyrate_limiter import Limiter
 from roborock.data import HomeData, HomeDataDevice, HomeDataProduct, HomeDataRoom, RoborockCategory, UserData
 from roborock.data.v1 import RoborockDockTypeCode
-from roborock.devices.rpc.v1_channel import V1Channel, create_v1_channel
 from roborock.devices.transport.local_channel import create_local_session
 from roborock.devices.transport.mqtt_channel import create_mqtt_channel
-from roborock.protocol import create_local_decoder, create_local_encoder
+from roborock.protocol import create_local_decoder, create_local_encoder, create_mqtt_decoder, create_mqtt_encoder
 from roborock.roborock_message import RoborockMessage, RoborockMessageProtocol
 from roborock.testing import DEFAULT_LOCAL_KEY, DEFAULT_STATUS, FakeChannel, RoborockDeviceSimulator, V1VacuumSimulator
 from roborock.web_api.auth import AuthApi
 from roborock.web_api.homes import HomesApi
 
 import connection
+from household import HomeChannel, Household
 
 EMAIL = "owner@example.com"
 CODE = "123456"
 HOME = 4711
 ROOMS = {16: ("2362048", "Kitchen"), 17: ("2362044", "Living room"), 18: ("2362041", "Hall")}
 LOCAL_KEY = DEFAULT_LOCAL_KEY
-Q7_LOCAL_KEY = "the-key-of-seven"
+CLOUD_KEY = "the-key-of-seven"
+"""A key as it is needed for the protocols A01 and B01, which take one of 16 bytes only."""
 HEADER = Struct(">3sIIIH")
 """The version, the number of the message, a random number, the time and the protocol."""
 GREETINGS = {
     RoborockMessageProtocol.HELLO_REQUEST: RoborockMessageProtocol.HELLO_RESPONSE,
     RoborockMessageProtocol.PING_REQUEST: RoborockMessageProtocol.PING_RESPONSE,
 }
-REFUSED = bytes([0x20, 3, 0, 135, 0])
-"""The answer of an MQTT 5 broker that does not accept the user."""
+
+
+class Broker:
+    """The MQTT 5 broker of the cloud, which hands the messages for a device to its robot and brings the answers."""
+
+    def __init__(self, robots: dict[str, Any]) -> None:
+        self.robots = robots
+        self.does_accept = False
+        self.sign_ins = 0
+        self.topics: set[str] = set()
+        self._clients: set[asyncio.StreamWriter] = set()
+
+    async def listen(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    async def close(self) -> None:
+        self._server.close()
+        self.hang_up()
+        await self._server.wait_closed()
+
+    def hang_up(self) -> None:
+        for client in self._clients:
+            client.close()
+        self._clients.clear()
+
+    @property
+    def connections(self) -> int:
+        return len(self._clients)
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._clients.add(writer)
+        with suppress(asyncio.IncompleteReadError, ConnectionError):
+            while True:
+                kind = (await reader.readexactly(1))[0]
+                if not await self._handle(kind, await reader.readexactly(await _size(reader)), writer):
+                    break
+        self._clients.discard(writer)
+        await _close(writer)
+
+    async def _handle(self, kind: int, body: bytes, writer: asyncio.StreamWriter) -> bool:
+        match kind >> 4:
+            case 1:
+                self.sign_ins += 1
+                writer.write(_packet(0x20, bytes([0, 0 if self.does_accept else 135, 0])))
+                return self.does_accept
+            case 3:
+                assert kind & 0b110 == 0
+                size = int.from_bytes(body[:2])
+                assert body[2 + size] == 0
+                await self._hand_over(body[2 : 2 + size].decode(), body[3 + size :])
+            case 8:
+                assert body[2] == 0
+                self.topics.add(body[5 : 5 + int.from_bytes(body[3:5])].decode())
+                writer.write(_packet(0x90, body[:2] + bytes(2)))
+            case 10:
+                writer.write(_packet(0xB0, body[:2] + bytes(2)))
+            case 12:
+                writer.write(_packet(0xD0, b""))
+            case other:
+                assert other == 14
+                return False
+        return True
+
+    async def _hand_over(self, topic: str, data: bytes) -> None:
+        robot = self.robots[topic.rsplit("/", 1)[1]]
+        if getattr(robot, "is_off", False):
+            return
+        channel: Any = robot.mqtt_channel
+        for message in create_mqtt_decoder(robot.device_info.local_key)(data):
+            await robot._handle_publish(message, channel)
+
+    def publish(self, robot: Any, message: RoborockMessage) -> None:
+        topic = next((topic for topic in self.topics if topic.endswith("/" + robot.duid)), None)
+        if topic is None:
+            return
+        assert topic.startswith("rr/m/o/the-user/")
+        name = topic.encode()
+        data = create_mqtt_encoder(robot.device_info.local_key)(message)
+        for client in self._clients:
+            client.write(_packet(0x30, len(name).to_bytes(2) + name + bytes(1) + data))
+
+
+async def _close(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    with suppress(ConnectionError):
+        await writer.wait_closed()
+
+
+def _packet(kind: int, body: bytes) -> bytes:
+    size, sizes = len(body), bytearray()
+    while size > 127:
+        sizes.append(size & 127 | 128)
+        size >>= 7
+    return bytes([kind, *sizes, size]) + body
+
+
+async def _size(reader: asyncio.StreamReader) -> int:
+    size = shift = 0
+    while (part := (await reader.readexactly(1))[0]) > 127:
+        size |= (part & 127) << shift
+        shift += 7
+    return size | part << shift
 
 
 class Cloud:
@@ -53,11 +156,15 @@ class Cloud:
 
     def __init__(self, *robots: RoborockDeviceSimulator) -> None:
         self.robots = {robot.duid: robot for robot in robots}
+        self.broker = Broker(self.robots)
+        self.is_wired = False
         self.now = 1_800_000_000.0
         self.home_requests = 0
         self.sent: list[tuple[str, str]] = []
         """The e-mail address and the id of the client for each code that was asked for."""
         self.is_down = False
+        self.does_hang = False
+        """Whether the question for the devices stays without an answer."""
         self.does_garble = False
         self.does_mislabel = False
         self.has_odd_device = False
@@ -65,9 +172,11 @@ class Cloud:
         self.accepted = self.token
         self.send_code_answer = 200
         self.login_answer = 200
-        self.broker_requests = 0
+        self.room_requests = 0
+        self.nameless: set[int] = set()
+        """The segments whose rooms have no name in the account."""
         self._runner: web.AppRunner | None = None
-        self._broker: asyncio.Server | None = None
+        self._is_closing = asyncio.Event()
 
     async def listen(self) -> None:
         app = web.Application(middlewares=[self._answer])
@@ -78,23 +187,32 @@ class Cloud:
         app.router.add_post("/api/v4/auth/email/login/code", self._login)
         app.router.add_get("/api/v1/getHomeDetail", self._home_id)
         app.router.add_get(f"/v3/user/homes/{HOME}", self._home)
+        app.router.add_get(f"/user/homes/{HOME}/rooms", self._rooms)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         site = web.TCPSite(self._runner, "127.0.0.1", 0)
         await site.start()
         self.url = f"http://127.0.0.1:{self._runner.addresses[0][1]}"
-        self._broker = await asyncio.start_server(self._refuse, "127.0.0.1", 0)
+        await self.broker.listen()
+
+    def wire(self) -> None:
+        """Has all devices use the broker, which accepts the sign-in from now on."""
+        self.is_wired = self.broker.does_accept = True
+        for robot in self.robots.values():
+            if robot.device_info.pv != "1.0":
+                robot.device_info.local_key = CLOUD_KEY
+            wire: Any = SimpleNamespace(notify_subscribers=partial(self.broker.publish, robot))
+            robot.mqtt_channel = wire
 
     async def close(self) -> None:
-        assert self._runner is not None and self._broker is not None
+        assert self._runner is not None
+        self._is_closing.set()
         await self._runner.cleanup()
-        self._broker.close()
-        await self._broker.wait_closed()
+        await self.broker.close()
 
     @property
     def user_data(self) -> dict[str, Any]:
-        assert self._broker is not None
-        broker = f"tcp://127.0.0.1:{self._broker.sockets[0].getsockname()[1]}"
+        broker = f"tcp://127.0.0.1:{self.broker.port}"
         return {
             "uid": 1,
             "tokentype": "",
@@ -120,11 +238,11 @@ class Cloud:
 
     @property
     def secrets(self) -> list[str]:
-        return [self.token, "the-token", "the-session", "the-hmac", "the-key", LOCAL_KEY, Q7_LOCAL_KEY, CODE]
+        return [self.token, "the-token", "the-session", "the-hmac", "the-key", LOCAL_KEY, CLOUD_KEY, CODE]
 
     def home(self) -> dict[str, Any]:
         products = {robot.product.id: robot.product for robot in self.robots.values()}
-        rooms = [HomeDataRoom(int(room), name) for room, name in ROOMS.values()]
+        rooms = [HomeDataRoom(int(room), name) for key, (room, name) in ROOMS.items() if key not in self.nameless]
         devices = [robot.device_info for robot in self.robots.values()]
         home = HomeData(HOME, "Home", list(products.values()), devices, rooms=rooms).as_dict()
         if self.has_odd_device:
@@ -172,6 +290,8 @@ class Cloud:
 
     async def _home_id(self, request: web.Request) -> web.Response:
         self.home_requests += 1
+        if self.does_hang:
+            await self._is_closing.wait()
         if request.headers["Authorization"] != self.accepted:
             return _said(None, 2010)
         return _said({"rrHomeId": HOME})
@@ -180,34 +300,32 @@ class Cloud:
         assert request.headers["Authorization"].startswith('Hawk id="the-user",s="the-session"')
         return web.json_response({"success": True, "result": self.home()})
 
-    async def _refuse(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await reader.read(1024)
-        self.broker_requests += 1
-        writer.write(REFUSED)
-        await writer.drain()
-        writer.close()
+    async def _rooms(self, request: web.Request) -> web.Response:
+        self.room_requests += 1
+        return web.json_response({"success": True, "result": self.home()["rooms"]})
 
     @contextmanager
     def reached(self) -> Generator[None]:
         """Leads the library here: to this cloud, and past the MQTT of the cloud to the simulators."""
 
-        def v1(user_data: Any, params: Any, session: Any, device: HomeDataDevice, cache: Any) -> Any:
-            robot = self.robots[device.duid]
-            if isinstance(robot, V1VacuumSimulator):
-                return robot.v1_channel
-            return create_v1_channel(user_data, params, session, device, cache)
+        def vacuum(household: Household, home: Any, info: HomeDataDevice, product: Any, mqtt: Any) -> Any:
+            robot = self.robots[info.duid]
+            if self.is_wired or not isinstance(robot, V1VacuumSimulator):
+                return real(household, home, info, product, mqtt)
+            with patch("household.HomeChannel", Mock(return_value=robot.v1_channel)):
+                return real(household, home, info, product, mqtt)
 
-        def mqtt(user_data: Any, params: Any, session: Any, device: HomeDataDevice) -> Any:
-            robot = self.robots[device.duid]
-            if isinstance(robot, Unreached):
-                return create_mqtt_channel(user_data, params, session, device)
+        def mqtt(user_data: Any, params: Any, session: Any, info: HomeDataDevice) -> Any:
+            robot = self.robots[info.duid]
+            if self.is_wired or isinstance(robot, Unreached):
+                return create_mqtt_channel(user_data, params, session, info)
             robot.connect()
             return robot.mqtt_channel
 
-        manager = "roborock.devices.device_manager"
+        real: Any = Household._vacuum  # pyright: ignore[reportPrivateUsage]
         with (
-            patch(f"{manager}.create_v1_channel", v1),
-            patch(f"{manager}.create_mqtt_channel", mqtt),
+            patch.object(Household, "_vacuum", vacuum),
+            patch("household.create_mqtt_channel", mqtt),
             patch("roborock.web_api._base.BASE_URLS", [self.url]),
             patch.object(AuthApi, "_login_limiter", Limiter(AuthApi._LOGIN_RATES)),  # pyright: ignore[reportPrivateUsage]
             patch.object(HomesApi, "_home_data_limiter", Limiter(HomesApi._HOME_DATA_RATES)),  # pyright: ignore[reportPrivateUsage]
@@ -242,7 +360,7 @@ class Q7(RoborockDeviceSimulator):
 
     def __init__(self, model: str = "roborock.vacuum.sc01") -> None:
         product = HomeDataProduct("q7", "Roborock Q7 Series", model, RoborockCategory.VACUUM)
-        info = HomeDataDevice("q7", "Seven", Q7_LOCAL_KEY, "q7", fv="03.01.71", pv="B01", sn="q7_sn")
+        info = HomeDataDevice("q7", "Seven", CLOUD_KEY, "q7", fv="03.01.71", pv="B01", sn="q7_sn")
         super().__init__("q7", info, product, has_local_channel=False)
         self.values: dict[str, Any] = {
             "status": 5,
@@ -308,10 +426,15 @@ class Vacuum(V1VacuumSimulator):
             device_info=info,
             product=product,
         )
+        self._v1_channel = self._channel(Mock(return_value=self.local_channel))
         self.commands: list[tuple[str, Any]] = []
         self.questions = 0
         self.resumes: tuple[int, int] | None = None
         """What the status says of a cleaning that was interrupted, as `in_cleaning` and `in_returning`."""
+
+    def _channel(self, local_session: Any) -> HomeChannel:
+        mqtt: Any = self.mqtt_channel
+        return HomeChannel(self.duid, self.security_data, mqtt, local_session, device_cache=self.device_cache)
 
     def get_status_dict(self) -> dict[str, Any]:
         status = super().get_status_dict()
@@ -353,13 +476,12 @@ class ListeningVacuum(Vacuum):
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
         self.port = 0
-        self._v1_channel = V1Channel(
-            device_uid=self.duid,
-            security_data=self.security_data,
-            mqtt_channel=self.mqtt_channel,  # pyright: ignore[reportArgumentType]
-            local_session=create_local_session(LOCAL_KEY, self.duid),
-            device_cache=self.device_cache,
-        )
+        self._v1_channel = self._channel(create_local_session(LOCAL_KEY, self.duid))
+        self.is_mute = self.is_off = False
+        """Whether it greets in the home network and answers nothing else, and whether it is away from the cloud."""
+        self.does_greet = True
+        self.was_asked = asyncio.Event()
+        self.connects = 0
 
     async def listen(self) -> None:
         self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port)
@@ -379,6 +501,7 @@ class ListeningVacuum(Vacuum):
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._writers.append(writer)
+        self.connects += 1
         encode = create_local_encoder(LOCAL_KEY)
 
         def answer(message: RoborockMessage) -> None:
@@ -390,13 +513,20 @@ class ListeningVacuum(Vacuum):
                 size = await reader.readexactly(4)
                 frame = await reader.readexactly(int.from_bytes(size, "big"))
                 version, seq, _, _, protocol = HEADER.unpack_from(frame)
+                if not self.does_greet:
+                    self.was_asked.set()
+                    continue
                 if protocol in GREETINGS:
                     writer.write(_greeting(version, seq, GREETINGS[protocol]))
+                    continue
+                self.was_asked.set()
+                if self.is_mute:
                     continue
                 for message in create_local_decoder(LOCAL_KEY)(size + frame):
                     await self._handle_publish(message, wire)
         if writer in self._writers:
             self._writers.remove(writer)
+        await _close(writer)
 
 
 def _greeting(version: bytes, seq: int, protocol: RoborockMessageProtocol) -> bytes:

@@ -134,7 +134,7 @@ class RequestTests(RoborockTests):
         await instance.stop()
         instance = await self.start_instance(cloud)
         self.assertEqual((cloud.home_requests, dict(self.reeve.devices)), (0, {}))
-        self.assertIn("asks for them again later", (await self.health(instance))["message"])
+        self.assertIn("does not understand. The plugin asks again 40 minutes", (await self.health(instance))["message"])
 
         cloud.now += HOME_INTERVAL_SECONDS
         with cloud.forget_requests():
@@ -215,7 +215,7 @@ class SignInTests(RoborockTests):
         cloud, instance = await self.start(Unreached("far"))
 
         await self.reeve.until(lambda: self.reeve.asked("issue.raise"))
-        self.assertGreaterEqual(cloud.broker_requests, 1)
+        self.assertGreaterEqual(cloud.broker.sign_ins, 1)
         self.assertIn("does not accept the sign-in", (await self.health(instance))["message"])
 
     async def test_an_accepted_sign_in_takes_an_old_issue_back(self) -> None:

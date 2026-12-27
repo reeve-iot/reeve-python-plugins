@@ -34,6 +34,7 @@ class RoborockTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(root.setLevel, level)
         self.addCleanup(root.removeHandler, self.log)
         self.reeve = await self.enterAsyncContext(Harness(Roborock, "reeve-plugin.json"))
+        self.reeve.answer("connection.acquire", {"held": True})
         self.reeve.answer("storage.put", self._put)
         self.reeve.answer("storage.read.open", self._read)
 

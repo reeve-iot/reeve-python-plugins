@@ -1,9 +1,11 @@
+import asyncio
 import logging
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import Any, cast, override
 
 import reeve.devices
@@ -15,6 +17,7 @@ from reeve.records import (
 )
 from roborock.data import (
     B01Props,
+    DyadError,
     RoborockDockTypeCode,
     RoborockStateCode,
     ZeoError,
@@ -32,8 +35,13 @@ from roborock.data.b01_q7 import (
 from roborock.data.b01_q10.b01_q10_code_mappings import B01_Q10_DP, YXCleanType, YXDeviceState, YXFanLevel
 from roborock.data.v1.v1_code_mappings import CleanFluidStatus
 from roborock.data.v1.v1_containers import StatusField, StatusV2
-from roborock.devices.device import RoborockDevice
-from roborock.devices.traits.a01 import A01Api, DyadApi, ZeoApi
+from roborock.devices.traits.a01 import (
+    DYAD_PROTOCOL_ENTRIES,
+    ZEO_PROTOCOL_ENTRIES,
+    A01Api,
+    DyadApi,
+    ZeoApi,
+)
 from roborock.devices.traits.a01.device_feature import is_dryer
 from roborock.devices.traits.b01 import Q7PropertiesApi, Q10PropertiesApi
 from roborock.devices.traits.v1 import PropertiesApi
@@ -46,8 +54,12 @@ from roborock.exceptions import (
 from roborock.roborock_message import RoborockB01Props, RoborockDyadDataProtocol, RoborockZeoProtocol
 from roborock.roborock_typing import RoborockCommand
 
+from household import Appliance
+
 type Reading = float | bool | str | datetime | None
 
+ANSWER_SECONDS = 5
+"""How long a Q10 has for a message after it was asked."""
 SILENT_TURNS = 4
 """After how many turns of the plugin without an answer a device is offline. That is two minutes: around three in the
 morning many vacuums leave the network for one."""
@@ -144,6 +156,16 @@ RESUMING = {
 WASHER_RESTS = {"null", "standby", "under_delay_start", "done", "updating", "cloth_ready", "waiting_for_drying"}
 
 _log = logging.getLogger(__name__)
+
+
+def _named(codes: type[DyadError | ZeoError | ZeoState]) -> Callable[[Any], str]:
+    """Reads a code. The library takes one that it does not know for the first of the list, which is no error."""
+    return lambda code: codes(code).name if code in codes.values() else "unknown"
+
+
+DYAD_PROTOCOL_ENTRIES[RoborockDyadDataProtocol.ERROR] = _named(DyadError)
+ZEO_PROTOCOL_ENTRIES[RoborockZeoProtocol.ERROR] = _named(ZeoError)
+ZEO_PROTOCOL_ENTRIES[RoborockZeoProtocol.STATE] = _named(ZeoState)
 
 
 @dataclass(frozen=True)
@@ -456,13 +478,18 @@ ZEO_MEMBERS = [
 class Unit[T](reeve.devices.Device):
     """A device of the account, which is ready when this is made: what it can do is known then."""
 
-    def __init__(self, device: RoborockDevice, api: T, properties: Sequence[Property[T]]) -> None:
+    def __init__(self, device: Appliance, api: T, properties: Sequence[Property[T]]) -> None:
         super().__init__(device.duid, device.name)
         self.device = device
         self.api = api
         self.properties = [entry for entry in properties if entry.exists(api)]
         self._waited: float = 0
         self._silent: float = SILENT_TURNS
+        self.trouble: str | None = None
+        """Why the last reading failed."""
+        self.is_odd = False
+        """Whether the device said something from which no state can be made."""
+        self.is_missed = False
         self.hurry()
 
     @property
@@ -488,11 +515,28 @@ class Unit[T](reeve.devices.Device):
         self._waited = 0
         try:
             await self.read()
-        except RoborockException as error:
-            self._silent += self.turns
-            _log.debug("%s did not answer: %s", self.name, type(error).__name__)
+            _ = self.description(), self.state()
+        except RoborockException:
+            self._fail("does not answer")
+        except Exception as error:
+            _log.debug("What %s says cannot be read: %s", self.name, type(error).__name__)
+            self._fail("gave an answer that the plugin does not understand", is_odd=True)
         else:
             self.heard()
+            self.trouble, self.is_odd = None, False
+        self._tell_loss()
+
+    def _fail(self, trouble: str, *, is_odd: bool = False) -> None:
+        self._silent += self.turns
+        self.trouble, self.is_odd = trouble, is_odd
+
+    def _tell_loss(self) -> None:
+        is_missed = self.is_odd or not self.is_online
+        if is_missed and not self.is_missed:
+            _log.warning("%s %s.", self.name, self.trouble)
+        elif self.is_missed and not is_missed:
+            _log.info("%s can be reached again.", self.name)
+        self.is_missed = is_missed
 
     @abstractmethod
     async def read(self) -> None: ...
@@ -533,6 +577,10 @@ class Unit[T](reeve.devices.Device):
     @abstractmethod
     async def set(self, key: str, value: Value) -> None: ...
 
+    async def tell(self, order: Awaitable[object], is_done: Callable[[], bool]) -> None:
+        """Gives the device an order. Most answer it. `is_done` says whether the state shows it."""
+        await order
+
     async def write(self, values: Mapping[str, Any]) -> None:
         """Sets properties for which Reeve has no member."""
         with _explaining(self.name):
@@ -542,12 +590,15 @@ class Unit[T](reeve.devices.Device):
                     raise self.cannot_set(key)
                 if value not in (options := entry.options(self.api)):
                     raise PluginError(f"{entry.name} of {self.name} is one of {', '.join(options)}.")
-                await entry.write(self.api, value)
+                await self.tell(entry.write(self.api, value), partial(self._has, entry, value))
         self.hurry()
+
+    def _has(self, entry: Property[T], value: str) -> bool:
+        return entry.read(self.api) == value
 
 
 class Vacuum(Unit[PropertiesApi]):
-    def __init__(self, device: RoborockDevice, api: PropertiesApi) -> None:
+    def __init__(self, device: Appliance, api: PropertiesApi) -> None:
         super().__init__(device, api, VACUUM)
         self.rooms: dict[str, int] = {}
         """The segment of each room on the map in use."""
@@ -652,11 +703,16 @@ class Vacuum(Unit[PropertiesApi]):
 
 
 class Q10Vacuum(Unit[Q10PropertiesApi]):
-    """A vacuum of the series Q10. It confirms nothing: what it is asked for comes as a message some time later."""
+    """A vacuum of the series Q10.
 
-    def __init__(self, device: RoborockDevice, api: Q10PropertiesApi) -> None:
+    It answers no question and no order, it only reports what changed or all when it is asked to. So it counts as
+    reached when it said something after a question, and an order as taken when its state shows it.
+    """
+
+    def __init__(self, device: Appliance, api: Q10PropertiesApi) -> None:
         super().__init__(device, api, Q10)
         self.speeds = {_label(level): level for level in YXFanLevel if level != YXFanLevel.UNKNOWN}
+        self._news = asyncio.Event()
 
     @property
     @override
@@ -665,12 +721,49 @@ class Q10Vacuum(Unit[Q10PropertiesApi]):
 
     @override
     def follow(self, report: Callable[[], None]) -> None:
+        update = self.api.status.update_from_dps
+
+        def updated(decoded_dps: dict[B01_Q10_DP, Any]) -> None:
+            """The library calls it for each message with values, also when they are the same as before."""
+            update(decoded_dps)
+            self.heard()
+            self._news.set()
+
+        self.api.status.update_from_dps = updated
         self.api.status.add_update_listener(report)
         self.api.consumable.add_update_listener(report)
 
     @override
     async def read(self) -> None:
+        await self._ask(lambda: self._activity is not None)
+
+    async def _ask(self, is_so: Callable[[], bool]) -> None:
+        """Asks for the state and waits for a message after which `is_so`."""
+        self._news.clear()
         await self.api.refresh()
+        try:
+            async with asyncio.timeout(ANSWER_SECONDS):
+                await self._news.wait()
+                while not is_so():
+                    self._news.clear()
+                    await self._news.wait()
+        except TimeoutError:
+            raise RoborockException("The vacuum said nothing") from None
+
+    @override
+    async def tell(self, order: Awaitable[object], is_done: Callable[[], bool]) -> None:
+        await order
+        with suppress(RoborockException):
+            return await self._ask(is_done)
+        try:
+            await self._ask(is_done)
+        except RoborockException:
+            raise PluginError(f"{self.name} did not confirm the command. It may still follow it.") from None
+
+    @property
+    def _activity(self) -> str | None:
+        status = self.api.status.status
+        return None if status is None else Q10_ACTIVITIES.get(status, "unknown")
 
     @override
     def members(self) -> dict[str, Any]:
@@ -692,17 +785,18 @@ class Q10Vacuum(Unit[Q10PropertiesApi]):
         vacuum = self.api.vacuum
         match key, value:
             case "vacuum.command", "start":
-                await vacuum.start_clean()
+                await self.tell(vacuum.start_clean(), lambda: self._activity == "cleaning")
             case "vacuum.command", "pause":
-                await vacuum.pause_clean()
+                await self.tell(vacuum.pause_clean(), lambda: self._activity == "paused")
             case "vacuum.command", "stop":
-                await vacuum.stop_clean()
+                await self.tell(vacuum.stop_clean(), lambda: self._activity in ("idle", "docked"))
             case "vacuum.command", "return_to_base":
-                await vacuum.return_to_dock()
+                await self.tell(vacuum.return_to_dock(), lambda: self._activity in ("returning", "docked"))
             case "vacuum.command", "locate":
-                await self.api.command.send(B01_Q10_DP.SEEK)
+                await self.tell(self.api.command.send(B01_Q10_DP.SEEK), lambda: True)
             case "vacuum.fanSpeed", str(speed) if speed in self.speeds:
-                await vacuum.set_fan_level(self.speeds[speed])
+                level = self.speeds[speed]
+                await self.tell(vacuum.set_fan_level(level), lambda: self.api.status.fan_level == level)
             case _:
                 raise self.cannot_set(key)
 
@@ -710,7 +804,7 @@ class Q10Vacuum(Unit[Q10PropertiesApi]):
 class Q7Vacuum(Unit[Q7]):
     """A vacuum of the series Q7 with the protocol B01. It answers each question and each command."""
 
-    def __init__(self, device: RoborockDevice, api: Q7PropertiesApi) -> None:
+    def __init__(self, device: Appliance, api: Q7PropertiesApi) -> None:
         super().__init__(device, Q7(api), Q7_PROPERTIES)
         self.speeds = {_label(speed): speed for speed in SCWindMapping}
 
@@ -760,7 +854,7 @@ class CloudUnit(Unit[A01Api[Any]]):
 
     def __init__(
         self,
-        device: RoborockDevice,
+        device: Appliance,
         api: DyadApi | ZeoApi,
         members: Sequence[RoborockDyadDataProtocol | RoborockZeoProtocol],
         reported: Sequence[Reported],
@@ -788,7 +882,7 @@ class CloudUnit(Unit[A01Api[Any]]):
 
 
 class WetDryVacuum(CloudUnit):
-    def __init__(self, device: RoborockDevice, api: DyadApi) -> None:
+    def __init__(self, device: Appliance, api: DyadApi) -> None:
         super().__init__(device, api, [RoborockDyadDataProtocol.POWER], DYAD)
 
     @override
@@ -803,7 +897,7 @@ class WetDryVacuum(CloudUnit):
 class Washer(CloudUnit):
     """A washing machine or a dryer."""
 
-    def __init__(self, device: RoborockDevice, api: ZeoApi) -> None:
+    def __init__(self, device: Appliance, api: ZeoApi) -> None:
         self.kind = "laundry_dryer" if is_dryer(device.product.model) else "laundry_washer"
         super().__init__(device, api, ZEO_MEMBERS, ZEO)
 
@@ -837,7 +931,7 @@ class Washer(CloudUnit):
         }
 
 
-def unit_of(device: RoborockDevice) -> Unit[Any]:
+def unit_of(device: Appliance) -> Unit[Any]:
     """What a device that is ready is in Reeve."""
     if device.v1_properties is not None:
         return Vacuum(device, device.v1_properties)

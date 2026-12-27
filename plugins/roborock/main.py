@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import suppress
 from typing import Any, ClassVar, Self
 
 import reeve
@@ -10,6 +11,7 @@ from reeve.polling import PollingPlugin
 from reeve.records import (
     ConfigFlowStep,
     ConfigFlowSubmitRequest,
+    ConnectionResourceRequest,
     Empty,
     FlowSubmitResponse,
     HealthReport,
@@ -19,14 +21,18 @@ from reeve.records import (
     RepairFlowStartRequest,
     RepairFlowSubmitRequest,
 )
-from roborock.devices.device import RoborockDevice
 
 from connection import SERVERS, Account, SignIn, Store, ask_for_code, cloud_session, sign_in
 from devices import Unit, unit_of
+from household import Appliance
 
 ACCOUNT, CODE, SEND = "account", "code", "send"
 SIGN_IN = "sign-in"
 SIGN_IN_REFUSED = "SIGN_IN_REFUSED"
+CONNECTION = "account"
+"""The name under which an instance holds the account. Reeve tells the instance when it has lost it."""
+START_SECONDS = 25
+"""How long a start takes at most. Reeve gives it up after 30 seconds."""
 AUTOMATIC = "auto"
 REGIONS = {
     AUTOMATIC: "Find it",
@@ -50,16 +56,43 @@ class Roborock(PollingPlugin):
     def __init__(self, host: reeve.Host, configuration: Mapping[str, Any]) -> None:
         super().__init__(host, configuration)
         self.units: list[Unit[Any]] = []
-        signed_in = SignIn.of(configuration)
-        self.store = Store(host, signed_in.data.rruid)
-        self.account = self._account(signed_in)
+        self.signed_in = SignIn.of(configuration)
+        self.store = Store(host, self.signed_in.data.rruid)
+        self.account = self._account(self.signed_in)
         self._joins = asyncio.Lock()
+        self._is_owner = False
+        self._starts_until: float | None = None
 
     async def connect(self) -> None:
+        self._starts_until = asyncio.get_running_loop().time() + START_SECONDS
+        self.resources.push_async_callback(self._disown)
+        await self._own()
         self.session = await self.resources.enter_async_context(cloud_session())
         await self.store.load()
         self.resources.push_async_callback(self._leave)
         await self._join()
+
+    async def _own(self) -> None:
+        """Fails when another copy of this instance has the account, so that it is not asked for twice."""
+        if not (await self.host.connection_acquire({"resourceId": CONNECTION}))["held"]:
+            raise reeve.PluginError("Another copy of this instance is connected to the account.")
+        self._is_owner = True
+
+    async def _disown(self) -> None:
+        """Reeve would do it at a stop, but not after a start that failed."""
+        if self._is_owner:
+            with suppress(reeve.HostError):
+                await self.host.connection_release({"resourceId": CONNECTION})
+
+    async def connection_lost(self, host: reeve.Host, request: ConnectionResourceRequest, /) -> None:
+        self._is_owner = False
+        async with self._joins:
+            await self._drop()
+
+    async def _drop(self) -> None:
+        await self.account.close()
+        self.units, self.devices = [], []
+        self.account = self._account(self.signed_in)
 
     def _account(self, signed_in: SignIn) -> Account:
         return Account(signed_in, self.store, self._ready, self._refused)
@@ -83,11 +116,10 @@ class Roborock(PollingPlugin):
         for device in self._waiting:
             await self.host.device_availability({"sourceId": device.duid, "online": False})
 
-    def _ready(self, device: RoborockDevice) -> None:
+    def _ready(self, device: Appliance) -> None:
         unit = unit_of(device)
         unit.follow(self._report_soon)
         self.units.append(unit)
-        self.devices = [*self.units]
         if self.account.devices is not None:
             self.run_in_background(self.update())
 
@@ -112,7 +144,7 @@ class Roborock(PollingPlugin):
         await self.host.issue_raise(issue)
 
     @property
-    def _waiting(self) -> list[RoborockDevice]:
+    def _waiting(self) -> list[Appliance]:
         """The devices that have not answered since the start. What they can do is not known yet."""
         known = {unit.source_id for unit in self.units}
         devices = self.account.devices or []
@@ -120,29 +152,38 @@ class Roborock(PollingPlugin):
 
     async def refresh(self) -> None:
         async with self._joins:
+            if not self._is_owner:
+                await self._own()
             if self.account.devices is None:
                 await self._join()
-        await asyncio.gather(*(unit.refresh() for unit in self.units))
         try:
-            await self.store.save()
-        except reeve.HostError as error:
-            _log.warning("What is known about the devices could not be stored: %s", error.message)
+            async with asyncio.timeout_at(self._starts_until):
+                await asyncio.gather(*(unit.refresh() for unit in self.units))
+        except TimeoutError:
+            _log.warning("Not all devices answered during the start.")
+        self._starts_until = None
+        self.devices = [unit for unit in self.units if not unit.is_odd]
+        if self.account.is_accepted_again() and self.refusal:
+            self.refusal = None
+            await self.host.issue_clear({"code": SIGN_IN_REFUSED})
+        await self.store.save()
 
     async def use(self, signed_in: SignIn) -> None:
         """Goes on with another sign-in for the same account."""
         async with self._joins:
-            await self.account.close()
-            self.units, self.devices = [], []
+            self.signed_in = signed_in
+            await self._drop()
             self.refusal = ""
             self.store.allow_asking()
-            self.account = self._account(signed_in)
             await self._join()
         await self.update()
 
     async def health_get(self, host: reeve.Host, request: Empty, /) -> HealthReport:
         message = self.refusal or self.absence
-        if not message and self._waiting:
-            message = f"{', '.join(device.name for device in self._waiting)} did not answer yet."
+        if not message:
+            waiting = [f"{device.name} did not answer yet." for device in self._waiting]
+            missed = [f"{unit.name} {unit.trouble}." for unit in self.units if unit.is_missed]
+            message = " ".join(waiting + missed)
         if message:
             return {"status": "Degraded", "message": message}
         return await super().health_get(host, request)
