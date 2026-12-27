@@ -13,7 +13,7 @@ The [requirements](../../README.md#requirements) say which version of Reeve the 
 
 ## Configuration
 
-You need an account of the Roborock app in which the devices are set up. An account of the Mi Home app does not work.
+You need an account of the Roborock app in which the devices are set up.
 
 1. Enter the e-mail address of the account. Leave the region at **Find it**, unless the plugin finds no account.
 2. Roborock sends a code to that address. Enter it. Reeve never needs the password.
@@ -52,19 +52,23 @@ In the rest of this text a Q7 is one with such a model name. Other vacuums that 
 ### Requests to Roborock
 
 Roborock blocks an address that asks its cloud too often. The plugin keeps the list of devices, encrypted, and asks for
-it only when it starts, and at most every 40 minutes, however often it is restarted. The same goes for the names of
-rooms that the list lacks, which are those of a shared vacuum. Only a start that is given up before the answer came asks
-again, up to three times in 40 minutes. If every start is given up, that can be about 108 times a day, more than the 40
-that the library allows itself. When Reeve cannot store the time of a question, the plugin does not ask it and goes on
-with what it knows. After you add a device in the app, restart the instance, but not within 40 minutes of its last
-start. With the known list the plugin also starts while the cloud is away.
+it only when it starts, at most every 40 minutes and 40 times in a day, however often it is restarted. The names of
+rooms that the list lacks, which are those of a shared vacuum, count too. A start that is given up before the answer
+came may ask once more. When Reeve cannot store the time of a question, the plugin goes on with what it knows.
+
+When the questions of a day are used up, the plugin goes on with the devices it knows, and the health of the instance
+says that new ones and names of rooms can be missing. It asks for them by itself as soon as it may, while the devices
+work on.
+
+After you add a device in the app, restart the instance 40 minutes or more after its last start. With the known list the
+plugin also starts while the cloud is away.
 
 ## What is ported
 
 | Roborock | Reeve |
 |---|---|
 | Robot vacuum | Vacuum: what it does, start, pause, stop, return to the dock, locate, fan speed, battery and the rooms to clean |
-| Vacuum of the series Q7 or Q10 | The same without rooms |
+| Vacuum of the series Q7 or Q10 | Vacuum: what it does, start, pause, stop, return to the dock, locate, fan speed and battery |
 | Wet and dry vacuum (Dyad and others) | Sensor with the battery, and its status, error, filter, roller and total cleaning time as properties |
 | Washing machine and dryer (Zeo and others) | Appliance: state, program, phase, time left and error, and its settings and supplies as properties |
 
@@ -72,21 +76,22 @@ start. With the known list the plugin also starts while the cloud is away.
   room is chosen. Choosing other rooms and starting begins a new cleaning.
 - The rooms are those of the map in use, with their names from the app. Two rooms with the same name have their number
   behind it. The choice of rooms is forgotten when the plugin restarts.
-- A Q10 confirms no command. The plugin asks for its state afterwards and fails the command when that does not show it
-  within 10 seconds. The vacuum may still follow it.
-- A Q7 confirms each command, but the plugin knows of no message with which it tells its state by itself. What you do in
-  the app or at the vacuum shows after up to a minute.
+- The plugin takes a command to a Q10 as done when the state of the vacuum shows it, and fails it after 10 seconds. No
+  state shows **locate**, for which a sign of life is enough.
+- When the answer of a vacuum does not say that a command was done, the command fails with the remark that the vacuum
+  may still follow it.
+- What you do in the app or at a Q7 shows after up to a minute.
 
-These have no member in Reeve and are properties of the vacuum, as far as the model has them. Workflows read them with
-the block **Get Raw Device Property** and set those that can be set with **Set Raw Device Property**:
+These are properties of the vacuum, as far as the model has them. Workflows read them with the block **Get Raw Device
+Property** and set those that can be set with **Set Raw Device Property**:
 
 | Property | |
 |---|---|
 | `cleaningMode` | Can be set: `vacuum`, `vac_and_mop`, `mop` and others |
-| `mopIntensity` | Can be set, not on a Q10. The words differ between the models and are listed with the property |
-| `mopRoute` | Can be set, not on a Q7 or Q10. The words differ like those of the intensity |
+| `mopIntensity` | Can be set, except on a Q10. The words differ between the models and are listed with the property |
+| `mopRoute` | Can be set on the vacuums of the home network. The words differ like those of the intensity |
 | `cleaningRoute`, `cleaningCycles` | Only on a Q7. Can be set: `balanced` or `deep`, and `one` or `two` |
-| `status`, `error`, `dockError`, `fault` | The words of the library. `fault` of a Q7 or Q10 also names what is no error. They have no `error`. A code that the library does not know is `unknown` |
+| `status`, `error`, `dockError`, `fault` | The words of the library. A Q7 and a Q10 have `fault`, which also names what is no error, the others `error`. A code that the library does not know is `unknown` |
 | `cleaningTime`, `cleaningArea`, `cleaningProgress` | Of the current or last cleaning, not on a Q7 |
 | `mainBrushLeft`, `sideBrushLeft`, `filterLeft`, `sensorsLeft`, `mopLeft`, `dockStrainerLeft`, `dockBrushLeft` | Hours until Roborock recommends to replace or clean the part, negative when that is over, which a Q7 shows as zero. Only a Q7 has `mopLeft`. A Q10 tells the hours of use instead, as `mainBrushUsed` and so on |
 | `mopAttached`, `waterTankAttached`, `waterShortage`, `dirtyWaterTankFull`, `cleanWaterTankEmpty`, `cleaningFluidEmpty`, `mopDryingLeft` | The mop and the dock |
@@ -98,23 +103,6 @@ That goes for the codes 500 to 699 of the library's table, which are faults of t
 `cleaning_complete` or `cannot_reach_target`, and do not change the activity. A code without a word in the table is
 named by its number, as `fault_504` or `unknown (4711)`, and `none` appears only when the vacuum reports no fault. An
 automation that must not miss a problem looks at `fault` and not only at the activity.
-
-**A Q7 that never comes online** although it works in the app may be a model that does not know one of the values the
-plugin asks for and refuses the whole question. The health of the instance names this possibility. Please report the
-model.
-
-Not supported:
-
-- Other devices of the account, such as vacuums with the protocol B01 whose model name contains neither `sc` nor `ss`.
-  The log names each of them when the plugin starts.
-- Controlling a wet and dry vacuum, washing machine or dryer.
-- Servers of your own in place of the cloud of Roborock.
-
-Not ported: the picture of the map and what needs the map, which are the room the vacuum is in, zones, going to a point
-and choosing among several maps; the rooms of a Q7 or Q10; the routines of the app; resetting consumables; emptying the
-bin, washing and drying the mop; the settings of the dock; volume, child lock, do not disturb, off-peak charging and the
-status light. Home Assistant also discovers a vacuum by the first half of its hardware address, `24:9E:7D` and
-`B0:4A:39`. The plugin goes by the name `roborock-` alone.
 
 The package has the device library without its part that reads and draws maps: the plugin shows none, and a file in that
 part refers to a project under GPL-3.0-or-later, from which nothing is used here. The module `maps.py` takes its place.

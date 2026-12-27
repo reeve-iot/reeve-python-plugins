@@ -23,8 +23,8 @@ from reeve.records import (
     RepairFlowSubmitRequest,
 )
 
-from connection import SERVERS, Account, SignIn, Store, ask_for_code, cloud_session, sign_in
-from devices import Unit, unit_of
+from connection import ASKED_ALL_DAY, GOES_ON, SERVERS, Account, SignIn, Store, ask_for_code, cloud_session, sign_in
+from devices import Unit, Vacuum, unit_of
 from household import Appliance
 
 ACCOUNT, CODE, SEND = "account", "code", "send"
@@ -51,6 +51,8 @@ class Roborock(PollingPlugin):
     interval = 30
     absence: str | None = None
     """Why the devices of the account are not known."""
+    is_behind = False
+    """Whether new devices or names of rooms can be missing because of the limit of a day."""
     refusal: str | None = ""
     """What is wrong with the sign-in. It is empty at first, so that an issue of an earlier run is taken back."""
 
@@ -61,7 +63,7 @@ class Roborock(PollingPlugin):
         self.store = Store(host, self.signed_in.data.rruid)
         self.account = self._account(self.signed_in)
         self._joins = asyncio.Lock()
-        self._is_owner = False
+        self._is_owner = self._is_loaded = False
         self._starts_until: float | None = None
 
     async def connect(self) -> None:
@@ -69,7 +71,7 @@ class Roborock(PollingPlugin):
         self.resources.push_async_callback(self._disown)
         await self._own()
         self.session = await self.resources.enter_async_context(cloud_session())
-        await self.store.load()
+        await self._load()
         self.resources.push_async_callback(self._leave)
         await self._join()
 
@@ -79,6 +81,11 @@ class Roborock(PollingPlugin):
             raise reeve.PluginError("Another copy of this instance is connected to the account.")
         self._is_owner = True
 
+    async def _load(self) -> None:
+        """Reads what is stored, also after another copy had the account, which counted its requests there."""
+        await self.store.load()
+        self._is_loaded = True
+
     async def _disown(self) -> None:
         """Reeve would do it at a stop, but not after a start that failed."""
         if self._is_owner:
@@ -86,7 +93,7 @@ class Roborock(PollingPlugin):
                 await self.host.connection_release({"resourceId": CONNECTION})
 
     async def connection_lost(self, host: reeve.Host, request: ConnectionResourceRequest, /) -> None:
-        self._is_owner = False
+        self._is_owner = self._is_loaded = False
         async with self._joins:
             await self._drop()
 
@@ -112,6 +119,20 @@ class Roborock(PollingPlugin):
         if not self.refusal:
             self.refusal = None
             await self.host.issue_clear({"code": SIGN_IN_REFUSED})
+        await self._tell_new()
+
+    async def _catch_up(self) -> None:
+        """Asks for what had to wait because of the limit of a day, while the devices work on."""
+        places = set(self.store.unnamed)
+        self.store.unnamed.clear()
+        for unit in self.units:
+            if isinstance(unit, Vacuum):
+                unit.name_rooms(places)
+        if self.store.is_list_old:
+            await self.account.catch_up(self.session)
+            await self._tell_new()
+
+    async def _tell_new(self) -> None:
         for name, model in self.account.unsupported:
             _log.warning("%s is a %s, which the plugin does not support.", name, model)
         for device in self._waiting:
@@ -155,19 +176,27 @@ class Roborock(PollingPlugin):
         async with self._joins:
             if not self._is_owner:
                 await self._own()
+            if not self._is_loaded:
+                await self._load()
             if self.account.devices is None:
                 await self._join()
+            elif self.store.is_behind and self.store.has_requests_left:
+                await self._catch_up()
         try:
             async with asyncio.timeout_at(self._starts_until):
                 await asyncio.gather(*(unit.refresh() for unit in self.units))
         except TimeoutError:
             _log.warning("Not all devices answered during the start.")
         self._starts_until = None
+        if self.store.is_behind and not self.is_behind:
+            _log.warning("%s %s", ASKED_ALL_DAY, GOES_ON)
+        self.is_behind = self.store.is_behind
         self.devices = [unit for unit in self.units if not unit.is_odd]
         if self.account.is_accepted_again() and self.refusal:
             self.refusal = None
             await self.host.issue_clear({"code": SIGN_IN_REFUSED})
-        await self.store.save()
+        if self._is_loaded:
+            await self.store.save()
 
     async def use(self, signed_in: SignIn) -> None:
         """Goes on with another sign-in for the same account."""
@@ -184,7 +213,8 @@ class Roborock(PollingPlugin):
         if not message:
             waiting = [f"{device.name} did not answer yet." for device in self._waiting]
             missed = [f"{unit.name} {unit.trouble}." for unit in self.units if unit.is_missed]
-            message = " ".join(waiting + missed)
+            behind = [ASKED_ALL_DAY, GOES_ON] if self.is_behind else []
+            message = " ".join(waiting + missed + behind)
         if message:
             return {"status": "Degraded", "message": message}
         return await super().health_get(host, request)

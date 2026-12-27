@@ -17,9 +17,9 @@ from roborock.testing import DyadSimulator, Q10VacuumSimulator
 
 import household
 from cases import RoborockTests
-from connection import HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS, Store
+from connection import DAILY_REQUESTS, DAY_SECONDS, HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS, Store
 from main import SIGN_IN_REFUSED
-from simulator import Q7, Cloud, ListeningVacuum, properties
+from simulator import Q7, Cloud, ListeningVacuum, Vacuum, properties
 
 TURN = 30
 LIBRARY = "/site-packages/roborock/"
@@ -325,6 +325,30 @@ class FirstStartTests(ConnectionTests):
             await self.reeve.advance(TURN)
         self.assertTrue(self.reeve.online["q7"])
 
+    async def test_no_more_questions_are_asked_in_a_day_than_the_library_allows_itself(self) -> None:
+        cloud = await self.wired(Q7())
+        cloud.does_hang = True
+        first = cloud.now
+        while cloud.home_requests < DAILY_REQUESTS:
+            before = cloud.home_requests
+            with cloud.forget_requests():
+                await self.give_up_start(cloud, lambda before=before: cloud.home_requests > before)
+            if cloud.home_requests % UNANSWERED_REQUESTS == 0:
+                cloud.now += HOME_INTERVAL_SECONDS
+        self.assertLess(cloud.now - first, 24 * 60 * 60)
+
+        cloud.does_hang = False
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+        self.assertEqual(cloud.home_requests, DAILY_REQUESTS)
+        self.assertIn("40 times in a day", (await self.health(instance))["message"])
+
+        cloud.now = first + 24 * 60 * 60
+        with cloud.forget_requests():
+            await self.reeve.advance(TURN)
+        self.assertTrue(self.reeve.online["q7"])
+        self.assertEqual(cloud.home_requests, DAILY_REQUESTS + 1)
+
 
 class CopyTests(ConnectionTests):
     async def test_a_second_copy_asks_nothing(self) -> None:
@@ -353,6 +377,27 @@ class CopyTests(ConnectionTests):
         await self.reeve.advance(2 * TURN)
         self.assertTrue(self.reeve.online["q7"])
         self.assertEqual(cloud.home_requests, 1)
+
+    async def test_a_copy_that_takes_the_account_back_goes_on_with_the_count_of_the_other(self) -> None:
+        cloud, instance = await self.start_wired(Q7())
+        self.reeve.answer("connection.acquire", {"held": False})
+        await instance.call("connection.lost", {"resourceId": "account"})
+        requests = [cloud.now - number for number in range(DAILY_REQUESTS - 1)]
+        self.store(requests=requests)
+        await self.reeve.advance(2 * TURN)
+        self.assertEqual(self.stored()["requests"], requests)
+
+        self.reeve.answer("storage.read.open", reeve.HostError("The storage is away.", "STORAGE_UNAVAILABLE"))
+        self.reeve.answer("connection.acquire", {"held": True})
+        await self.reeve.advance(2 * TURN)
+        self.assertEqual(self.stored()["requests"], requests)
+        self.reeve.answer("storage.read.open", self._read)
+        cloud.now += HOME_INTERVAL_SECONDS
+        with cloud.forget_requests():
+            await self.reeve.advance(4 * TURN)
+
+        self.assertTrue(self.reeve.online["q7"])
+        self.assertEqual(self.stored()["requests"], [*requests, cloud.now])
 
 
 class OddAnswerTests(ConnectionTests):
@@ -467,3 +512,71 @@ class RoomTests(ConnectionTests):
         with cloud.forget_requests():
             await self.start_instance(cloud)
         self.assertEqual(cloud.room_requests, 1)
+
+    async def test_names_of_rooms_that_had_to_wait_for_the_next_day_are_asked_for_then(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        robot.custom_handlers["get_room_mapping"] = Mock(return_value=[[16, "2362048"], [19, "4711"]])
+        cloud.now += HOME_INTERVAL_SECONDS
+        first = cloud.now - 1000
+        self.store(requests=[first] * (DAILY_REQUESTS - 1))
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+        self.assertEqual((cloud.home_requests, cloud.room_requests), (2, 0))
+        self.assertIn("names of rooms", (await self.health(instance))["message"])
+
+        cloud.now = first + DAY_SECONDS
+        await self.reeve.advance(4 * TURN)
+
+        self.assertEqual((cloud.home_requests, cloud.room_requests), (3, 1))
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+    async def test_a_chosen_room_stays_chosen_when_the_names_come(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        robot.custom_handlers["get_room_mapping"] = Mock(return_value=[[16, "2362048"], [19, "4711"]])
+        self.store(requests=[cloud.now - 1000] * DAILY_REQUESTS)
+        instance = await self.start_instance(cloud)
+        connects = robot.connects
+        await instance.command("vacuum", {"vacuum.selectedAreas": ["Kitchen"]})
+
+        cloud.now += DAY_SECONDS
+        await self.reeve.advance(4 * TURN)
+        self.assertEqual((cloud.room_requests, robot.connects), (1, connects))
+        await instance.command("vacuum", {"vacuum.command": verb("start")})
+
+        self.assertEqual(robot.commands[-1], ("app_segment_clean", [{"segments": [16]}]))
+
+    async def test_names_that_are_known_are_not_missed_when_the_day_is_used_up(self) -> None:
+        robots = [Vacuum(f"shared-{number}", f"Shared {number}") for number in range(3)]
+        cloud = await self.listen(*robots)
+        cloud.shared = {robot.duid for robot in robots}
+        cloud.nameless = {18}
+        await (await self.start_instance(cloud)).stop()
+        cloud.now += HOME_INTERVAL_SECONDS
+        first = cloud.now
+        self.store(requests=[first - number * 2000 for number in range(DAILY_REQUESTS)])
+        asked = cloud.shared_requests
+        self.assertEqual(asked, 3)
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+
+        for _ in range(3 * 24):
+            cloud.now += 60 * 60
+            with cloud.forget_requests():
+                await self.reeve.advance(2 * TURN)
+
+        self.assertEqual((cloud.home_requests, cloud.shared_requests), (2, asked))
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+    async def test_questions_for_rooms_count_for_the_day_too(self) -> None:
+        store = Store(Mock(storage_put=AsyncMock()), "account")
+        ask = AsyncMock(return_value=[HomeDataRoom(4711, "Attic")])
+
+        for number in range(DAILY_REQUESTS + 5):
+            await store.rooms(f"place {number}", ask)
+
+        self.assertEqual(ask.await_count, DAILY_REQUESTS)
+        self.assertFalse(store.may_ask)
