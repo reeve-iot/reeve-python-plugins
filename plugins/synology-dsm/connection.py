@@ -36,6 +36,7 @@ TIMEOUT_SECONDS = 25
 PATIENT_SECONDS = 60
 """For a NAS that worked before. Its disks may have to start first."""
 SIGN_OUT_SECONDS = 2
+CONNECT_SECONDS = 15
 
 SESSION_ENDED = (106, 107)
 """The errors for a session that has expired and for one that another login replaced."""
@@ -150,7 +151,7 @@ class Nas:
             user,
             password,
             self.scheme == "https",
-            timeout=aiohttp.ClientTimeout(total=PATIENT_SECONDS, connect=15),
+            timeout=aiohttp.ClientTimeout(total=PATIENT_SECONDS, connect=CONNECT_SECONDS),
             device_token=token or None,
         )
 

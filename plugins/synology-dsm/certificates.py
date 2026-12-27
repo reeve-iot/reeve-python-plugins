@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from typing import Any, NamedTuple
 
 SECONDS = 15
+FIRST_SECONDS = 1
 FINGERPRINT, NAMES = "certificate", "certificateNames"
 
 
@@ -101,10 +102,26 @@ def _passes(host: str, port: int, name: str, fingerprint: str) -> bool:
 @contextmanager
 def _connected(host: str, port: int, context: ssl.SSLContext, name: str) -> Generator[ssl.SSLSocket]:
     with (
-        socket.create_connection((host, port), timeout=SECONDS) as plain,
+        _reached(host, port) as plain,
         context.wrap_socket(plain, server_hostname=name) as connection,
     ):
         yield connection
+
+
+def _reached(host: str, port: int) -> socket.socket:
+    """Gives no address of a name much time before all were tried, as one of them can be silent."""
+    for seconds in (FIRST_SECONDS, SECONDS):
+        for family, kind, protocol, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+            connection = socket.socket(family, kind, protocol)
+            connection.settimeout(seconds)
+            try:
+                connection.connect(address)
+            except OSError:
+                connection.close()
+            else:
+                connection.settimeout(SECONDS)
+                return connection
+    raise TimeoutError
 
 
 def _fingerprint(connection: ssl.SSLSocket) -> str:
