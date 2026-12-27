@@ -9,7 +9,8 @@ It is a port of the Home Assistant integration `roborock` and uses the same libr
 **The interface is unofficial.** Roborock has not published it and does not support its use. It was worked out from the
 app, can change at any time, and Roborock may cut the access of Reeve or of your account.
 
-The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs. It also needs the egress
+proxy of Reeve, see [the servers](#the-servers-of-roborock).
 
 ## Configuration
 
@@ -48,6 +49,21 @@ In the rest of this text a Q7 is one with such a model name. Other vacuums that 
   the cloud. A restart of the instance tries at once.
 - Reeve runs an instance once, whatever the number of its replicas. While it replaces a pool process that hangs, both can
   use the account for a moment. The plugin closes its connections as soon as Reeve tells it that it has lost them.
+
+### The servers of Roborock
+
+The plugin reaches the cloud through the egress proxy of Reeve and in no other way, so Reeve shows these connections and
+an operator can stop them. The settings `Plugins:Pools:EgressProxy` have to be set. The Helm chart and the Compose files
+of Reeve do that. Without them Reeve refuses to run the plugin with `egress_proxy_not_configured`.
+
+The manifest asks for `*.roborock.com`. The plugin uses these servers, and sends the sign-in to no other domain:
+
+| Server | For |
+|---|---|
+| `usiot`, `euiot`, `cniot` or `ruiot.roborock.com`, HTTPS | Finding the account and signing in |
+| The two that Roborock names at the sign-in, such as `api-us.roborock.com`, HTTPS, and `mqtt-us.roborock.com`, MQTT with TLS on port 8883 | The list of devices, and the messages of the devices |
+
+The connection to a vacuum in the home network is direct.
 
 ### Requests to Roborock
 

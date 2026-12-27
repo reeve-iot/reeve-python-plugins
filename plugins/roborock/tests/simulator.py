@@ -7,6 +7,8 @@ socket. The other devices are too when the cloud is `is_wired`. Otherwise their 
 
 import asyncio
 import json
+import os
+import ssl
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import replace
@@ -17,6 +19,7 @@ from typing import Any
 from unittest.mock import Mock, patch
 from zlib import crc32
 
+import aiohttp.connector
 from aiohttp import web
 from Crypto.Util.Padding import unpad
 from pyrate_limiter import Limiter
@@ -32,7 +35,10 @@ from roborock.web_api.homes import HomesApi
 
 import connection
 from household import HomeChannel, Household
+from internet import AUTHORITY, PASSWORD, Proxy, server_context
 
+CERTIFICATE = server_context()
+API, BROKER = "https://api-eu.roborock.com", "ssl://mqtt-eu-2.roborock.com:8883"
 EMAIL = "owner@example.com"
 CODE = "123456"
 HOME = 4711
@@ -59,7 +65,7 @@ class Broker:
         self._clients: set[asyncio.StreamWriter] = set()
 
     async def listen(self) -> None:
-        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0, ssl=CERTIFICATE)
         self.port = self._server.sockets[0].getsockname()[1]
 
     async def close(self) -> None:
@@ -157,6 +163,8 @@ class Cloud:
     def __init__(self, *robots: RoborockDeviceSimulator) -> None:
         self.robots = {robot.duid: robot for robot in robots}
         self.broker = Broker(self.robots)
+        self.proxy = Proxy()
+        self.url = "https://euiot.roborock.com"
         self.is_wired = False
         self.now = 1_800_000_000.0
         self.home_requests = 0
@@ -190,10 +198,13 @@ class Cloud:
         app.router.add_get(f"/user/homes/{HOME}/rooms", self._rooms)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
-        site = web.TCPSite(self._runner, "127.0.0.1", 0)
+        site = web.TCPSite(self._runner, "127.0.0.1", 0, ssl_context=CERTIFICATE)
         await site.start()
-        self.url = f"http://127.0.0.1:{self._runner.addresses[0][1]}"
         await self.broker.listen()
+        await self.proxy.listen()
+        port = self._runner.addresses[0][1]
+        self.proxy.servers = {f"{name}:443": port for name in ("euiot.roborock.com", "api-eu.roborock.com")}
+        self.proxy.servers["mqtt-eu-2.roborock.com:8883"] = self.broker.port
 
     def wire(self) -> None:
         """Has all devices use the broker, which accepts the sign-in from now on."""
@@ -209,10 +220,10 @@ class Cloud:
         self._is_closing.set()
         await self._runner.cleanup()
         await self.broker.close()
+        await self.proxy.close()
 
     @property
     def user_data(self) -> dict[str, Any]:
-        broker = f"tcp://127.0.0.1:{self.broker.port}"
         return {
             "uid": 1,
             "tokentype": "",
@@ -227,7 +238,7 @@ class Cloud:
                 "s": "the-session",
                 "h": "the-hmac",
                 "k": "the-key",
-                "r": {"r": "EU", "a": self.url, "m": broker, "l": self.url},
+                "r": {"r": "EU", "a": API, "m": BROKER, "l": "https://wood-eu.roborock.com"},
             },
         }
 
@@ -238,7 +249,7 @@ class Cloud:
 
     @property
     def secrets(self) -> list[str]:
-        return [self.token, "the-token", "the-session", "the-hmac", "the-key", LOCAL_KEY, CLOUD_KEY, CODE]
+        return [self.token, "the-token", "the-session", "the-hmac", "the-key", LOCAL_KEY, CLOUD_KEY, CODE, PASSWORD]
 
     def home(self) -> dict[str, Any]:
         products = {robot.product.id: robot.product for robot in self.robots.values()}
@@ -329,6 +340,8 @@ class Cloud:
             patch("roborock.web_api._base.BASE_URLS", [self.url]),
             patch.object(AuthApi, "_login_limiter", Limiter(AuthApi._LOGIN_RATES)),  # pyright: ignore[reportPrivateUsage]
             patch.object(HomesApi, "_home_data_limiter", Limiter(HomesApi._HOME_DATA_RATES)),  # pyright: ignore[reportPrivateUsage]
+            patch.object(aiohttp.connector, "_SSL_CONTEXT_VERIFIED", ssl.create_default_context(cafile=AUTHORITY)),
+            patch.dict(os.environ, SSL_CERT_FILE=str(AUTHORITY)),
             patch.object(connection, "time", SimpleNamespace(time=lambda: self.now)),
         ):
             yield

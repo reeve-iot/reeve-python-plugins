@@ -86,7 +86,70 @@ class SetupTests(RoborockTests):
     async def test_a_sign_in_that_cannot_be_read_does_not_start(self) -> None:
         for data in ("", "{}", "null", "nonsense"):
             with self.subTest(data=data), self.assertRaisesRegex(reeve.PluginError, "sign in again"):
-                await self.reeve.create(username=EMAIL, baseUrl="https://example.com", userData=data or None).start()
+                await self.reeve.create(
+                    username=EMAIL, baseUrl="https://euiot.roborock.com", userData=data or None
+                ).start()
+
+
+class ServerTests(RoborockTests):
+    WRONG = (
+        "http://euiot.roborock.com",
+        "https://roborock.com",
+        "https://euiot.roborock.com.example.org",
+        "https://euiot.roborock.com@example.org",
+        "https://user:word@euiot.roborock.com",
+        "https://example.org/euiot.roborock.com",
+        "https://example.org#.roborock.com",
+        "https://example.org?.roborock.com",
+        "https://example.org\\.roborock.com",
+        "https://a.b.roborock.com",
+        "https://euiot.roborock.com.",
+        "https://euiotroborock.com",
+        "https://euiot.roborock.com\n",
+        "https://euiot.roboroc\u212a.com",
+        "https://192.0.2.1",
+        "",
+    )
+
+    async def test_nothing_is_sent_to_a_server_that_is_not_one_of_roborock(self) -> None:
+        cloud = await self.listen(Vacuum())
+        for url in self.WRONG:
+            with self.subTest(url=url), self.assertRaisesRegex(reeve.PluginError, "not one of Roborock"):
+                await self.reeve.create(**cloud.configuration | {"baseUrl": url or "-"}).start()
+            for key, wrong in (("a", url), ("m", url.replace("https", "ssl") + ":8883")):
+                data = json.loads(cloud.configuration["userData"])
+                data["rriot"]["r"][key] = wrong
+                configuration = cloud.configuration | {"userData": json.dumps(data)}
+                with self.subTest(key=key, url=url), self.assertRaisesRegex(reeve.PluginError, "not one of Roborock"):
+                    await self.reeve.create(**configuration).start()
+        for broker in ("tcp://mqtt-eu-2.roborock.com:8883", "ssl://mqtt-eu-2.roborock.com", None):
+            data = json.loads(cloud.configuration["userData"])
+            data["rriot"]["r"]["m"] = broker
+            with self.subTest(broker=broker), self.assertRaisesRegex(reeve.PluginError, "not one of Roborock"):
+                await self.reeve.create(**cloud.configuration | {"userData": json.dumps(data)}).start()
+        self.assertEqual(cloud.proxy.asked, [])
+
+    async def test_upper_case_is_the_same_server(self) -> None:
+        cloud = await self.listen(Vacuum())
+        await self.reeve.create(**cloud.configuration | {"baseUrl": "https://EUIOT.Roborock.com/"}).start()
+        self.assertTrue(self.reeve.online["vacuum"])
+
+    async def test_the_answers_of_a_sign_in_are_checked_too(self) -> None:
+        cloud = await self.listen()
+        account = {"username": EMAIL, "region": "auto"}
+        flow = {"flowId": "f1", "userId": ID, "stepId": "code", "priorStepAnswers": {"account": account}}
+        asked = await self.reeve.call(
+            "config_flow.submit", flow | {"answers": {"code": CODE, "server": "https://example.org"}}
+        )
+        cloud.url = "https://example.org"
+        found = await self.reeve.call(
+            "config_flow.submit", flow | {"stepId": "account", "answers": account, "priorStepAnswers": {}}
+        )
+
+        for answer in (asked, found):
+            self.assertEqual(answer["kind"], "Retry")
+            self.assertIn("not one of Roborock", answer["message"])
+        self.assertEqual((cloud.sent, set(cloud.proxy.asked)), ([], {"euiot.roborock.com:443"}))
 
 
 class RequestTests(RoborockTests):
