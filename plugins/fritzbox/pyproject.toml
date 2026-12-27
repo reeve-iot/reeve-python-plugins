@@ -2,7 +2,7 @@
 name = "fritzbox"
 version = "0"
 requires-python = ">=3.14,<3.16"
-dependencies = ["pyfritzhome==0.6.21", "reeve-plugin==1.15.0"]
+dependencies = ["pyfritzhome==0.6.21", "reeve-plugin==1.16.0"]
 
 [dependency-groups]
 dev = ["cryptography", "pyright", "pytest>=9", "ruff"]

@@ -44,8 +44,8 @@ The tests run on every Python the plugin accepts. For a plugin with `minimum` th
 repository:
 
 ```bash
-dotnet tool install Reeve.PluginDev --version 1.15.0 --tool-path build/tools
-uvx --from reeve-plugin-dev==1.15.0 reeve-python build --project plugins/blebox --out build/blebox
+dotnet tool install Reeve.PluginDev --version 1.16.0 --tool-path build/tools
+uvx --from reeve-plugin-dev==1.16.0 reeve-python build --project plugins/blebox --out build/blebox
 build/tools/reeve-plugindev pack --manifest plugins/blebox/reeve-plugin.json \
     --build linux-x64=build/blebox/linux-x64 --build linux-arm64=build/blebox/linux-arm64 \
     --out build/blebox-package --unsigned
@@ -65,8 +65,9 @@ uv run --project tools tools/leave_out.py run roborock build/roborock-package/la
 table. `check` looks for the files in the package for both platforms, and `run` runs the tests of the plugin with the
 code and the packages in it. Say in `notices/<package>.txt` and in [NOTICE](NOTICE) what was left out and why.
 
-To move to another release of the SDK, change `SDK_VERSION` in both `ci.yml` and `release.yml` and the version of
-`reeve-plugin` in `pyproject.toml` of each plugin, and run `uv lock` in the directory of each plugin.
+To move to another release of the SDK, change `SDK_VERSION` in both `ci.yml` and `release.yml`, the version of
+`reeve-plugin` in `pyproject.toml` and `minSdkVersion` in `reeve-plugin.json` of each plugin, the versions in the commands
+above and the version of Reeve in [README.md](README.md), and run `uv lock` in the directory of each plugin.
 
 ## What CI checks
 
