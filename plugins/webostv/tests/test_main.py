@@ -600,6 +600,9 @@ class CertificateTests(MainTests):
         self.assertIn("another certificate", (await instance.call("health.get"))["message"])
         ready = await instance.call("repair_flow.start", {"repairFlowId": PAIR_AGAIN})
         self.assertIn("another certificate", ready["description"])
+        self.assertNotIn({"code": KEY_REFUSED}, self.reeve.asked("issue.clear")[1:])
+        self.assertTrue(self.reeve.online[DEVICE_ID])
+        self.assertEqual(self.reeve.states[DEVICE_ID]["state"], "off")
 
         await self.tv.switch_on()
         await self.reeve.advance(20)
@@ -608,6 +611,49 @@ class CertificateTests(MainTests):
             "another certificate",
             (await instance.call("repair_flow.start", {"repairFlowId": PAIR_AGAIN}))["description"],
         )
+
+    async def test_the_known_tv_that_refuses_the_key_is_no_other_device(self) -> None:
+        for is_answered in (True, False):
+            with self.subTest(is_answered=is_answered):
+                await self.tv.switch_on()
+                key = self.tv.key()
+                instance = await self.start(key)
+                await self.replace_by(self.other)
+                self.assertIn("another certificate", (await instance.call("health.get"))["message"])
+                self.tv.keys.clear()
+                if is_answered:
+                    self.tv.accept(False)
+                else:
+                    self.tv.answer = None
+
+                await self.other.switch_off()
+                with patch.object(main, "LET_IN_SECONDS", 0.3):
+                    await self.tv.switch_on()
+                    await self.reeve.advance(10)
+
+                self.assertNotIn("another certificate", (await instance.call("health.get"))["message"])
+                ready = await instance.call("repair_flow.start", {"repairFlowId": PAIR_AGAIN})
+                self.assertNotIn("another certificate", ready["description"])
+                if is_answered:
+                    self.assertIn("does not accept", self.reeve.asked("issue.raise")[-1]["message"])
+                else:
+                    self.assertEqual(self.reeve.asked("issue.clear")[-1], {"code": KEY_REFUSED})
+                await instance.stop()
+                await self.tv.switch_off()
+
+    async def test_no_key_follows_a_redirect(self) -> None:
+        self.tv.has_ws = self.tv.redirects = True
+        await self.tv.switch_on()
+        self.tv.accept()
+
+        await self.start(self.key)
+        paired = await self.repaired_unpinned()
+
+        self.assertEqual((self.tv.given, paired["kind"]), ([], "Next"))
+
+    async def repaired_unpinned(self) -> Any:
+        self.keep(self.configured(self.key, "") | {"allowUnencrypted": "False"})
+        return await self.repaired(None, "screen")
 
     async def test_a_key_that_was_not_saved_does_not_stand_in_for_a_new_pairing(self) -> None:
         await self.tv.switch_on()
@@ -722,6 +768,9 @@ class UnencryptedTests(MainTests):
                 done = await self.submit("choice", {"choice": answer}, before | {"device": answers})
                 self.assertEqual(done, {"kind": "Finish", "finalConfig": expected})
 
+        allowed = {"__options_flow_prior__": configured | {"allowUnencrypted": "True"}}
+        asked = await self.submit("device", answers, allowed)
+        self.assertEqual((asked["kind"], asked["step"]["id"]), ("Next", "choice"))
         for decided in ({"certificate": CERTIFICATE.fingerprint}, {"allowUnencrypted": "False"}):
             with self.subTest(decided=decided):
                 done = await self.submit("device", answers, {"__options_flow_prior__": configured | decided})

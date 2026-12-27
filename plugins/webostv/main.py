@@ -104,8 +104,8 @@ class WebOsTv(PollingPlugin):
             async with asyncio.timeout(LET_IN_SECONDS):
                 await self.client.connect()
         except WebOsTvConnectionError as error:
-            self.is_stranger = self.is_stranger or is_stranger(error)
-            if self.is_stranger:
+            if is_stranger(error):
+                self.is_stranger = True
                 obstacle = (
                     f"The device at {self.host_address} has another certificate than the TV that was paired, "
                     "so it gets no key."
@@ -114,13 +114,16 @@ class WebOsTv(PollingPlugin):
             else:
                 away = absence(self.host_address, error)
         except TimeoutError:
+            if self.is_stranger and self.client.seen == self.client.certificate:
+                self.is_stranger = False
+                await self._report_issue(None)
             obstacle = (
                 f"The TV at {self.host_address} does not let Reeve in yet. Accept it when the TV asks on its screen."
             )
         except Unencrypted:
             obstacle = exposure(self.host_address)
         except WebOsTvPairError:
-            self.is_refused = True
+            self.is_refused, self.is_stranger = True, False
             obstacle = f"The TV at {self.host_address} does not accept the key of Reeve any more."
             await self._report_issue(obstacle)
         else:
@@ -215,6 +218,8 @@ class WebOsTv(PollingPlugin):
     async def health_get(self, host: reeve.Host, request: Empty, /) -> HealthReport:
         if self.obstacle is not None:
             return {"status": "Degraded", "message": self.obstacle}
+        if self.is_stranger and self.issue:
+            return {"status": "Degraded", "message": f"{self.issue} {self.away or ''}".strip()}
         if self.allows_unencrypted is None and self.client.is_connected() and self.client.seen is None:
             return {"status": "Degraded", "message": f"{exposure(self.host_address)} It is used without encryption."}
         health = await super().health_get(host, request)
@@ -249,7 +254,7 @@ class WebOsTv(PollingPlugin):
             if request["stepId"] == CHOICE:
                 decided = request["answers"]["choice"]
                 choice = {} if decided == LATER else {"allowUnencrypted": decided == ALLOW}
-            elif not (choice["allowUnencrypted"] or any(map(configured.get, ("allowUnencrypted", "certificate")))):
+            elif not (choice["allowUnencrypted"] or configured.get("certificate") or _is_refused(configured)):
                 return flows.next_step(_choice())
             return flows.finish(configured | entered | choice)
         return flows.next_step(_screen(allow_back=True))
@@ -343,10 +348,14 @@ def _device(
     return flows.form(DEVICE, "LG webOS TV", [address, wake_address, unencrypted], description=text)
 
 
+def _is_refused(configured: dict[str, Any]) -> bool:
+    return str(configured.get("allowUnencrypted")).lower() == "false"
+
+
 def _choice() -> ConfigFlowStep:
     text = (
-        "Nobody has decided yet what Reeve does when this TV offers no encryption. A TV with an old version of webOS "
-        "has none. The health of the instance says so when the TV is used without encryption today."
+        "Reeve does not know yet whether this TV offers encryption. Decide what it does when there is none. A TV with "
+        "an old version of webOS has none. The health of the instance says so when the TV is used without encryption."
     )
     options = {
         LATER: "Go on as today and decide later",

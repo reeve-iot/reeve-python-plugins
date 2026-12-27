@@ -75,6 +75,8 @@ class Tv:
         self.takes_back = asyncio.Event()
         """Set when the connection was closed before somebody answered, which removes the question from the screen."""
         self.is_booting = False
+        self.redirects = False
+        """Whether the encrypted port sends everybody to the one without encryption."""
         self.refuses: dict[str, str] = {}
         self.commands: list[tuple[str, dict[str, Any]]] = []
         self.packets: list[bytes] = []
@@ -141,6 +143,8 @@ class Tv:
                 await socket.send_json(_response(subscriptions[uri], state))
 
     async def _ssap(self, request: web.Request) -> web.WebSocketResponse:
+        if self.redirects and request.secure:
+            raise web.HTTPFound(f"http://127.0.0.1:{WS}/")
         socket = web.WebSocketResponse()
         await socket.prepare(request)
         self.sockets[socket] = {}

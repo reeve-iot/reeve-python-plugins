@@ -13,7 +13,7 @@ from contextlib import suppress
 from typing import Self, cast, override
 
 import aiohttp
-from aiohttp import ClientWebSocketResponse, Fingerprint
+from aiohttp import ClientHandlerType, ClientRequest, ClientResponse, ClientWebSocketResponse, Fingerprint
 from aiowebostv import WebOsClient, WebOsTvConnectionError, WebOsTvPairError
 from aiowebostv.webos_client import MAIN_WS_MAX_MSG_SIZE, WS_PORT, WSS_PORT
 from reeve import PluginError
@@ -22,6 +22,7 @@ PAIRING_SECONDS = 170
 """The library waits 130 seconds for the answer to the question on the screen, after which the TV took it back."""
 UNCOLLECTED_SECONDS = 60
 """How long the result of a pairing is kept for a flow that does not ask for it any more."""
+REDIRECTS = range(300, 400)
 
 logging.getLogger("aiowebostv").setLevel(logging.INFO)
 
@@ -72,7 +73,14 @@ class Client(WebOsClient):
         """The certificate of the last connection."""
 
     @override
+    def _ensure_client_session(self) -> None:
+        if not self.created_client_session:
+            self.client_session = aiohttp.ClientSession(middlewares=[_stay])
+            self.created_client_session = True
+
+    @override
     async def _create_main_ws(self) -> ClientWebSocketResponse:
+        self.seen = None
         if self.certificate or self.needs_encryption:
             socket = await self._encrypted()
         else:
@@ -112,6 +120,15 @@ class Client(WebOsClient):
                 )
         except (TimeoutError, aiohttp.ClientError) as error:
             raise WebOsTvConnectionError(f"Failed to connect to {uri}") from error
+
+
+async def _stay(request: ClientRequest, handler: ClientHandlerType) -> ClientResponse:
+    """Follows no redirect, which could lead to a connection without encryption."""
+    response = await handler(request)
+    if response.status in REDIRECTS:
+        response.close()
+        raise aiohttp.ClientError("The device redirects to another address.")
+    return response
 
 
 def is_fingerprint(text: str) -> bool:
