@@ -35,6 +35,23 @@ class CertificateChanged(PluginError):
     """The device has another certificate than the TV."""
 
 
+class _Pin(Fingerprint):
+    """Keeps the error of another certificate.
+
+    When a name has several addresses, the error of the last one is all that is told, which can be that it is silent.
+    """
+
+    mismatch: aiohttp.ServerFingerprintMismatch | None = None
+
+    @override
+    def check(self, transport: asyncio.Transport) -> None:
+        try:
+            super().check(transport)
+        except aiohttp.ServerFingerprintMismatch as error:
+            self.mismatch = error
+            raise
+
+
 class NoButtons:
     """Stands for a connection on which nothing is said until it is closed."""
 
@@ -112,14 +129,14 @@ class Client(WebOsClient):
         if not self.certificate or not uri.startswith("wss:"):
             return await super()._ws_connect(uri, max_msg_size)
         assert self.client_session is not None
-        expected = Fingerprint(bytes.fromhex(self.certificate))
+        expected = _Pin(bytes.fromhex(self.certificate))
         try:
             async with asyncio.timeout(self.timeout_connect):
                 return await self.client_session.ws_connect(
                     uri, heartbeat=self.heartbeat, ssl=expected, max_msg_size=max_msg_size
                 )
         except (TimeoutError, aiohttp.ClientError) as error:
-            raise WebOsTvConnectionError(f"Failed to connect to {uri}") from error
+            raise WebOsTvConnectionError(f"Failed to connect to {uri}") from expected.mismatch or error
 
 
 async def _stay(request: ClientRequest, handler: ClientHandlerType) -> ClientResponse:

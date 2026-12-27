@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import socket
 import unittest
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
@@ -424,6 +425,21 @@ class CertificateTests(MainTests):
         self.assertEqual(await instance.call("health.get"), {"status": "Healthy"})
         self.assertEqual(self.reeve.asked("issue.clear")[-1], {"code": KEY_REFUSED})
 
+    async def test_another_certificate_is_told_when_the_name_has_a_silent_address_too(self) -> None:
+        def addresses(host: str, port: int, *_: Any, **__: Any) -> list[Any]:
+            self.assertEqual(host, "tv.example")
+            kind = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "")
+            return [(*kind, (address, port)) for address in ("127.0.0.1", "127.0.0.2")]
+
+        await self.other.switch_on()
+        configuration = {"host": "tv.example", "clientKey": self.key, "deviceId": DEVICE_ID, "name": "LG"}
+        instance = self.reeve.create(**configuration, certificate=CERTIFICATE.fingerprint)
+        with patch("socket.getaddrinfo", addresses):
+            await instance.start()
+
+        self.assertIn("another certificate", (await instance.call("health.get"))["message"])
+        self.assertEqual(self.other.given, [])
+
     async def test_a_device_without_encryption_gets_no_key(self) -> None:
         await self.tv.switch_on()
         await self.start(self.key)
@@ -540,8 +556,8 @@ class CertificateTests(MainTests):
                 self.assertTrue(self.reeve.states[DEVICE_ID]["isOn"])
 
                 simulator.PORTS[simulator.WSS] = encrypted
-                for socket in list(tv.sockets):
-                    await socket.close()
+                for open_socket in list(tv.sockets):
+                    await open_socket.close()
                 await self.reeve.until(lambda: not self.reeve.states[DEVICE_ID]["isOn"])
                 await self.reeve.advance(30)
 
