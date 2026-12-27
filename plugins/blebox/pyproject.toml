@@ -9,6 +9,7 @@ dev = ["pyright", "pytest>=9", "ruff"]
 
 [tool.reeve.notices]
 aiohttp = "../../notices/aiohttp.txt"
+yarl = "../../notices/yarl.txt"
 
 [tool.uv]
 package = false
