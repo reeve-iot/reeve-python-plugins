@@ -86,7 +86,7 @@ device that has it. This means:
 - Nothing proves who answers during the pairing itself. Pair the TV in a network you trust.
 - A device with another certificate gets no key, and Reeve shows a problem. A reset or an update can give the TV a new
   certificate. Then pair the TV again with the repair, and accept only when this TV itself asks.
-- After a key that the TV refused, the repair pairs the known TV. It tells you before it trusts another certificate.
+- The repair pairs the TV whose certificate is known. It tells you before it trusts another certificate.
 - An instance that a version before this check has made remembers the certificate at its first connection after the
   update.
 - A TV with an old version of webOS can offer no encryption, and the key then crosses the network as plain text. The

@@ -24,6 +24,8 @@ from connection import CertificateChanged, Client, Pairings, Unencrypted, absenc
 from devices import Tv
 
 DEVICE, SCREEN, READY, CHOICE = "device", "screen", "ready", "choice"
+DOUBT, NEW_SCREEN = "doubt", "new-screen"
+"""The steps of a repair that trusts another certificate."""
 LATER, ALLOW, REFUSE = "later", "allow", "refuse"
 CONFIGURED = "__options_flow_prior__"
 PAIR_AGAIN = "pair-again"
@@ -267,10 +269,9 @@ class WebOsTv(PollingPlugin):
     async def repair_flow_start(
         cls, instance: Self | None, host: reeve.Host, request: RepairFlowStartRequest, /
     ) -> ConfigFlowStep:
-        text = INSTRUCTIONS
         if instance is not None and instance.is_stranger:
-            text = _doubt(instance.host_address)
-        return _ready(text)
+            return _doubt(instance.host_address)
+        return _ready(INSTRUCTIONS)
 
     @classmethod
     async def repair_flow_submit(
@@ -278,30 +279,29 @@ class WebOsTv(PollingPlugin):
     ) -> FlowSubmitResponse:
         instance_id = request["pluginInstanceId"]
         configuration = (await host.settings_config_get({"instanceId": instance_id}))["config"]
-        key = None if instance is None or instance.is_stranger else instance.unsaved_key
-        known = (
-            None if instance is None or instance.is_stranger else instance.client.certificate or instance.client.seen
-        )
-        certificate = configuration.get("certificate") or known or ""
+        is_new = request["stepId"] in (DOUBT, NEW_SCREEN)
+        key = None if instance is None or instance.is_stranger or is_new else instance.unsaved_key
+        known = None if instance is None else instance.client.certificate or instance.client.seen
+        known = known or configuration.get("certificate") or ""
+        certificate = configuration.get("certificate") or known
         is_allowed = configuration.get("allowUnencrypted", "").lower() == "true"
         if key is None:
-            if request["stepId"] == READY:
-                return flows.next_step(_screen())
+            screen = NEW_SCREEN if is_new else SCREEN
+            if request["stepId"] in (READY, DOUBT):
+                return flows.next_step(_screen(screen))
             try:
                 paired = cls.pairings.result(
                     request["flowId"],
                     configuration["host"],
                     needs_encryption=bool(certificate) or not is_allowed,
-                    certificate=known if known and is_fingerprint(known) else None,
+                    certificate=known if is_fingerprint(known) and not is_new else None,
                 )
             except CertificateChanged:
-                if instance is not None:
-                    instance.is_stranger = True
-                return flows.next_step(_ready(_doubt(configuration["host"])))
+                return flows.next_step(_doubt(configuration["host"]))
             except reeve.PluginError as error:
                 return flows.next_step(_ready(error.message))
             if paired is None:
-                return flows.poll(SCREEN, SCREEN_SECONDS)
+                return flows.poll(screen, SCREEN_SECONDS)
             key, certificate = paired["clientKey"], paired["certificate"]
         await _save(host, instance_id, configuration | {"clientKey": key, "certificate": certificate})
         if instance is not None:
@@ -309,12 +309,13 @@ class WebOsTv(PollingPlugin):
         return flows.finish()
 
 
-def _doubt(host: str) -> str:
+def _doubt(host: str) -> ConfigFlowStep:
     """What to think of before another certificate is trusted."""
-    return (
+    text = (
         f"The device at {host} has another certificate than the TV had. Go on only when the TV was reset or updated, "
         f"and accept only when this TV itself asks: Reeve trusts the certificate from then on. {INSTRUCTIONS}"
     )
+    return flows.info(DOUBT, "Trust another certificate?", text)
 
 
 async def _save(host: reeve.Host, instance_id: str, configuration: dict[str, str]) -> None:
@@ -366,9 +367,9 @@ def _choice() -> ConfigFlowStep:
     return flows.form(CHOICE, "A TV without encryption", [field], description=text, allow_back=True)
 
 
-def _screen(*, allow_back: bool = False) -> ConfigFlowStep:
+def _screen(step: str = SCREEN, *, allow_back: bool = False) -> ConfigFlowStep:
     text = "The TV asks on its screen whether it may be controlled. Accept with its remote control."
-    return flows.polling(SCREEN, "Accept on the TV", SCREEN_SECONDS, description=text, allow_back=allow_back)
+    return flows.polling(step, "Accept on the TV", SCREEN_SECONDS, description=text, allow_back=allow_back)
 
 
 def _ready(text: str) -> ConfigFlowStep:

@@ -457,7 +457,7 @@ class CertificateTests(MainTests):
         await self.replace_by(self.other)
         self.other.accept()
 
-        done = await self.repaired(instance, "screen")
+        done = await self.repaired(instance, "new-screen")
 
         self.assertEqual(done["kind"], "Finish")
         [new] = self.other.keys
@@ -483,12 +483,26 @@ class CertificateTests(MainTests):
 
                 self.assertIn("another certificate", told["step"]["description"])
                 self.assertEqual((self.other.given, stored["clientKey"]), ([], "OLD-KEY"))
-                confirmed = await self.repaired(instance, "screen")
+                confirmed = await self.repaired(instance, "new-screen")
                 self.assertEqual(confirmed["kind"], "Finish")
                 self.assertEqual(stored["certificate"], self.other.certificate.fingerprint)
                 await instance.stop()
                 await self.other.switch_off()
                 self.other.given.clear()
+
+    async def test_a_repair_without_the_instance_asks_before_it_trusts_another_certificate(self) -> None:
+        stored = self.keep(self.configured(self.key, CERTIFICATE.fingerprint))
+        await self.other.switch_on()
+        self.other.accept()
+
+        told = await self.repaired(None, "screen")
+        self.assertIn("another certificate", told["step"]["description"])
+        self.assertEqual((self.other.given, stored["certificate"]), ([], CERTIFICATE.fingerprint))
+        screen = await self.repair(None, told["step"]["id"])
+        done = await self.repaired(None, screen["step"]["id"])
+
+        self.assertEqual(done["kind"], "Finish")
+        self.assertEqual(stored["certificate"], self.other.certificate.fingerprint)
 
     async def test_a_tv_that_had_encryption_is_not_paired_again_without_it(self) -> None:
         self.configured(self.key, CERTIFICATE.fingerprint)
@@ -599,7 +613,7 @@ class CertificateTests(MainTests):
         with patch.object(self.other, "key", return_value=self.key):
             self.other.keys.clear()
             self.other.accept()
-            await self.repaired(instance, "screen")
+            await self.repaired(instance, "new-screen")
         self.other.keys.add(self.key)
         await self.reeve.advance(20)
 
