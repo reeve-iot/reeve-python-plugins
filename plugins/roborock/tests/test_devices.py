@@ -499,16 +499,37 @@ class Q7Tests(RoborockTests):
             with self.assertRaisesRegex(reeve.PluginError, "Seven did not take the command."):
                 await self.write(instance, "q7", cleaningRoute="deep")
 
-    async def test_a_q7_that_refuses_the_whole_question_is_explained(self) -> None:
-        robot = Q7()
-        robot.unknown = {"mop_life"}
-        _, instance = await self.start(robot)
+    async def test_a_q7_is_not_asked_for_a_value_that_it_does_not_know(self) -> None:
+        for unknown in ({"mop_life"}, {"fault", "repeat_state"}):
+            with self.subTest(unknown=unknown):
+                robot = Q7()
+                robot.unknown = unknown
+                _, instance = await self.start(robot)
+                state = self.reeve.states["q7"]
+                self.assertEqual((state["activity"], state["batteryLevel"]), ("cleaning", 100))
+                self.assertIsNone(properties(state)["mopLeft" if unknown == {"mop_life"} else "fault"])
+                self.assertLessEqual(len(robot.questions), 16)
 
-        await self.reeve.advance(4 * TURN)
+                robot.questions.clear()
+                await self.reeve.advance(2 * TURN)
+                [question] = robot.questions
+                self.assertEqual(set(question) & unknown, set())
+                self.assertEqual(len(question), 13 - len(unknown))
+                await instance.stop()
+
+    async def test_a_q7_that_refuses_everything_is_not_asked_for_each_value(self) -> None:
+        robot = Q7()
+        robot.code = 1
+        _, instance = await self.start(robot)
+        self.assertEqual([len(question) for question in robot.questions], [13, 1])
         self.assertFalse(self.reeve.online["q7"])
-        message = (await self.health(instance))["message"]
-        self.assertIn("Seven never answered the question for its state", message)
-        self.assertIn("does not know one of the values", message)
+        self.assertIn("Seven never answered", (await self.health(instance))["message"])
+
+        robot.code = 0
+        robot.questions.clear()
+        await self.reeve.advance(2 * TURN)
+        self.assertTrue(self.reeve.online["q7"])
+        self.assertEqual([len(question) for question in robot.questions], [13])
 
     async def test_a_message_that_cannot_be_read_does_no_harm_to_others(self) -> None:
         robot = Q7()

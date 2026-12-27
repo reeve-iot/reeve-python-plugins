@@ -383,6 +383,7 @@ class Q7(RoborockDeviceSimulator):
         self.result: Any = "ok"
         self.unknown: set[str] = set()
         """Values for which the device refuses the whole question."""
+        self.questions: list[list[str]] = []
         self.noise: bytes | None = None
         """What it sends before each answer."""
 
@@ -394,6 +395,7 @@ class Q7(RoborockDeviceSimulator):
         data: Any = {"result": self.result}
         code = self.code
         if method == "prop.get":
+            self.questions.append(params["property"])
             data = {key: self.values[key] for key in params["property"] if key in self.values}
             code = 1 if self.unknown.intersection(params["property"]) else code
         else:

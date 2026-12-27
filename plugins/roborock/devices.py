@@ -63,7 +63,7 @@ from roborock.exceptions import (
 from roborock.roborock_message import RoborockB01Props, RoborockDyadDataProtocol, RoborockZeoProtocol
 from roborock.roborock_typing import RoborockB01Q7Methods, RoborockCommand
 
-from household import Appliance, check
+from household import Appliance, Refused, check
 
 type Reading = float | bool | str | datetime | None
 
@@ -873,22 +873,37 @@ class Q7Vacuum(Unit[Q7]):
     def __init__(self, device: Appliance, api: Q7PropertiesApi) -> None:
         super().__init__(device, Q7(api), Q7_PROPERTIES)
         self.speeds = {_label(speed): speed for speed in SCWindMapping}
+        self._asked: list[RoborockB01Props] = Q7_VALUES
 
     @override
     async def read(self) -> None:
-        answer = await self.api.api.send(RoborockB01Q7Methods.GET_PROP, {"property": Q7_VALUES})
+        try:
+            answer = await self._ask(self._asked)
+        except Refused:
+            await self._ask([RoborockB01Props.STATUS])
+            self._asked = await self._known(self._asked)
+            answer = await self._ask(self._asked)
         self.api.fault = answer.pop("fault", None)
         self.api.values = B01Props.from_dict(answer)
+
+    async def _ask(self, values: Sequence[RoborockB01Props]) -> dict[str, Any]:
+        return await self.api.api.send(RoborockB01Q7Methods.GET_PROP, {"property": values})
+
+    async def _known(self, values: list[RoborockB01Props]) -> list[RoborockB01Props]:
+        """Halves a question that the vacuum refuses, until those values are left out that its model does not know."""
+        try:
+            await self._ask(values)
+        except Refused:
+            middle = len(values) // 2
+            return [*await self._known(values[:middle]), *await self._known(values[middle:])] if middle else []
+        return values
 
     @property
     @override
     def silence(self) -> str:
         if self.api.values.status is not None:
             return super().silence
-        return (
-            "never answered the question for its state. It may be switched off, "
-            "or its model does not know one of the values and refuses them all"
-        )
+        return "never answered the question for its state. It may be switched off"
 
     @property
     def _activity(self) -> str | None:
