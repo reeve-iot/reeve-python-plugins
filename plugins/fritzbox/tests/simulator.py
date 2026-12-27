@@ -3,22 +3,15 @@
 import asyncio
 import hashlib
 import ssl
-import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
-from ipaddress import ip_address
 from itertools import chain
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 from xml.etree.ElementTree import Element, SubElement, tostring
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from authority import Made, self_signed
 
 NOBODY = "0000000000000000"
 TLS = b"\x16"
@@ -164,11 +157,12 @@ class Box:
         self.blocked_seconds = 0
         self.at_once = self.most_at_once = 0
         self.asked = 0
+        self.connections = 0
         self.goes_on = asyncio.Event()
         self.goes_on.set()
         self.is_waiting = asyncio.Event()
         self.port = 0
-        self._tls, self.certificate = _certificate() if self.is_secure else (None, "")
+        self._tls, self.certificate = self_signed("fritz.box") if self.is_secure else (None, "")
         self._count = 0
         self._server: asyncio.Server | None = None
         self._connections: set[asyncio.StreamWriter] = set()
@@ -184,6 +178,12 @@ class Box:
     async def listen(self) -> None:
         self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port, ssl=self._tls)
         self.port = self._server.sockets[0].getsockname()[1]
+
+    async def renew(self, made: Made) -> None:
+        """Has another certificate from now on."""
+        await self.close()
+        self._tls, self.certificate = made
+        await self.listen()
 
     async def close(self) -> None:
         self.goes_on.set()
@@ -202,6 +202,7 @@ class Box:
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._connections.add(writer)
+        self.connections += 1
         try:
             while first := await reader.read(1):
                 if first == TLS and not self.is_secure:
@@ -348,30 +349,3 @@ def _color_defaults() -> bytes:
     for kelvin in WHITES:
         SubElement(whites, "temp", {"value": str(kelvin)})
     return tostring(defaults)
-
-
-def _certificate() -> tuple[ssl.SSLContext, str]:
-    """A box makes its certificate itself. Its fingerprint comes with it."""
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fritz.box")])
-    names: Sequence[x509.GeneralName] = [x509.IPAddress(ip_address("127.0.0.1"))]
-    now = datetime.now(UTC)
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1))
-        .not_valid_after(now + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName(names), critical=False)
-        .sign(key, hashes.SHA256())
-    )
-    pem = serialization.Encoding.PEM
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    with tempfile.TemporaryDirectory() as directory:
-        chain = Path(directory, "chain.pem")
-        private = key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-        chain.write_bytes(private + certificate.public_bytes(pem))
-        context.load_cert_chain(chain)
-    return context, certificate.fingerprint(hashes.SHA256()).hex()

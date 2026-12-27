@@ -19,7 +19,8 @@
         { "name": "username", "label": "User name", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "A user of the FRITZ!Box who has the right Smart Home.", "options": null },
         { "name": "password", "label": "Password", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": null, "options": null },
         { "name": "verifyCertificate", "label": "Check the certificate", "type": "Boolean", "required": false, "sensitive": false, "defaultValue": "true", "description": "Only for an address with https://. A FRITZ!Box makes its certificate itself, which no check accepts. With the check off Reeve remembers the certificate and accepts no other one.", "options": null },
-        { "name": "certificate", "label": "Certificate", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "The SHA-256 fingerprint of the certificate that the box had at the setup. Only with https:// and the check off.", "options": null }
+        { "name": "certificate", "label": "Certificate", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "The SHA-256 fingerprint of the certificate that the box had at the setup. Only with https:// and the check off.", "options": null },
+        { "name": "certificateNames", "label": "Names in the certificate", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "The DNS names in a certificate that a public authority signed. A renewed certificate for one of them is accepted. Only with https:// and the check off.", "options": null }
       ],
       "discoveryMatchers": [
         { "type": "ssdp", "criteria": { "serviceType": "urn:schemas-upnp-org:device:fritzbox:1" }, "prefill": { "host": "$candidate.metadata.address" } }

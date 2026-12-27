@@ -8,7 +8,6 @@ no message.
 """
 
 import asyncio
-import hashlib
 import logging
 import ssl
 from collections.abc import Callable, Generator, Mapping
@@ -24,6 +23,8 @@ from requests import HTTPError, RequestException
 from requests.adapters import HTTPAdapter
 from requests.exceptions import SSLError
 from urllib3.exceptions import InsecureRequestWarning
+
+from certificates import Certificate, accept, fields_of, look, remembered_in
 
 REQUEST_SECONDS = 20
 TIMEOUT_SECONDS = 25
@@ -41,8 +42,23 @@ class LoginRefused(PluginError):
     """The box does not accept the user name or the password."""
 
 
-class CertificateChanged(PluginError):
+class CertificateProblem(PluginError):
+    """Nobody signs in until somebody confirms the certificate."""
+
+    hint: str
+
+
+class CertificateChanged(CertificateProblem):
     """The device has another certificate than the box had."""
+
+    hint = (
+        "A FRITZ!Box that made a new certificate, for example after a reset, has another one. Then confirm it. "
+        "Otherwise look which device has the address."
+    )
+
+
+class CertificateUnreadable(CertificateProblem):
+    hint = "Confirm the certificate that the FRITZ!Box has now."
 
 
 class _OneCertificate(HTTPAdapter):
@@ -59,7 +75,10 @@ class _OneCertificate(HTTPAdapter):
 
 class _Library(Fritzhome):
     def trust(self, certificate: str) -> None:
+        """Goes straight to the box, as the fingerprint is not checked on the way through a proxy."""
         assert self._session is not None
+        self._session.close()
+        self._session.trust_env = False
         self._session.mount("https://", _OneCertificate(certificate))
 
     def _login_request(
@@ -85,9 +104,12 @@ class Box:
         self.address: str = configuration["host"].strip().rstrip("/")
         self.user: str = configuration["username"]
         is_certificate_checked = configuration["verifyCertificate"] is not False
-        self.certificate: str | None = None
-        """The SHA-256 fingerprint of the only certificate that is accepted, when nobody else vouches for it."""
-        self._is_pinned = self.address.startswith("https://") and not is_certificate_checked
+        self.is_pinned = is_pinned(configuration)
+        """Whether the plugin itself looks after the certificate."""
+        self.certificate = remembered(configuration) if self.is_pinned else None
+        """The only one that is accepted then."""
+        self.is_accepted = not self.is_pinned
+        """Whether the box had it, or somebody else looks after it."""
         if not is_certificate_checked:
             urllib3.disable_warnings(InsecureRequestWarning)
         self.library = _Library(
@@ -97,8 +119,6 @@ class Box:
             ssl_verify=is_certificate_checked,
             timeout=REQUEST_SECONDS,
         )
-        if self._is_pinned and configuration.get("certificate"):
-            self._trust(configuration["certificate"])
         self._turn = asyncio.Lock()
         self._thread: asyncio.Task[Any] | None = None
         self._is_signed_in = False
@@ -127,14 +147,24 @@ class Box:
             await asyncio.wait([thread], timeout=SIGN_OUT_SECONDS)
         self.library.close()
 
-    def _trust(self, certificate: str) -> None:
-        self.certificate = certificate
-        self.library.trust(certificate)
+    def _look(self) -> None:
+        """Accepts the remembered certificate, its renewal, or the one that the box has now when none is remembered."""
+        certificate = accept(*_place(self.address), self.certificate)
+        if certificate is None:
+            raise self._changed()
+        self.certificate, self.is_accepted = certificate, True
+        self.library.trust(certificate.fingerprint)
+
+    def _changed(self) -> CertificateChanged:
+        return CertificateChanged(
+            f"The device at {self.address} has another certificate than the FRITZ!Box had, so it gets no login."
+        )
 
     def _do[T](self, work: Callable[[], T]) -> T:
         with self._explaining():
-            if self._is_pinned and self.certificate is None:
-                self._trust(certificate_at(self.address))
+            if not self.is_accepted:
+                with _reaching(self.address):
+                    self._look()
             if self._is_signed_in:
                 try:
                     return work()
@@ -181,9 +211,7 @@ class Box:
             ) from None
         except SSLError as error:
             if "ingerprint" in str(error):
-                raise CertificateChanged(
-                    f"The device at {self.address} has another certificate than the FRITZ!Box had, so it gets no login."
-                ) from None
+                raise self._changed() from None
             if "CERTIFICATE_VERIFY_FAILED" not in str(error):
                 raise PluginError(f"The FRITZ!Box at {self.address} offers no encrypted connection.") from None
             raise PluginError(
@@ -199,16 +227,23 @@ class Box:
             raise PluginError(f"The device at {self.address} does not answer like a FRITZ!Box.") from None
 
 
-def certificate_at(address: str) -> str:
-    """The fingerprint of the certificate that the device at the address has now, whoever signed it."""
+def is_pinned(configuration: Mapping[str, Any]) -> bool:
+    return configuration["verifyCertificate"] is False and configuration["host"].strip().startswith("https://")
+
+
+def remembered(configuration: Mapping[str, Any]) -> Certificate | None:
     try:
-        parts = urlsplit(address)
-        pem = ssl.get_server_certificate((parts.hostname or "", parts.port or 443), timeout=REQUEST_SECONDS)
-    except ssl.SSLError:
-        raise PluginError(f"The FRITZ!Box at {address} offers no encrypted connection.") from None
-    except OSError, ValueError:
-        raise PluginError(f"The FRITZ!Box at {address} does not answer.") from None
-    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        return remembered_in(configuration)
+    except ValueError:
+        raise CertificateUnreadable(
+            "The saved fingerprint of the certificate of the FRITZ!Box cannot be read, so the box gets no login."
+        ) from None
+
+
+def certificate_at(address: str) -> Certificate:
+    """The certificate that the device at the address has now, whoever signed it."""
+    with _reaching(address):
+        return look(*_place(address))
 
 
 async def check(configuration: Mapping[str, Any]) -> dict[str, str]:
@@ -216,9 +251,24 @@ async def check(configuration: Mapping[str, Any]) -> dict[str, str]:
     box = Box(configuration)
     try:
         await box.ask(box.library.get_device_elements)
-        return {} if box.certificate is None else {"certificate": box.certificate}
+        return fields_of(box.certificate)
     finally:
         await box.close()
+
+
+@contextmanager
+def _reaching(address: str) -> Generator[None]:
+    try:
+        yield
+    except ssl.SSLError:
+        raise PluginError(f"The FRITZ!Box at {address} offers no encrypted connection.") from None
+    except OSError, ValueError:
+        raise PluginError(f"The FRITZ!Box at {address} does not answer.") from None
+
+
+def _place(address: str) -> tuple[str, int]:
+    parts = urlsplit(address)
+    return parts.hostname or "", parts.port or 443
 
 
 def _is_forbidden(error: HTTPError) -> bool:

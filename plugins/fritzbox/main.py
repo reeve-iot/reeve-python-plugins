@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Self
@@ -20,7 +19,16 @@ from reeve.records import (
     RepairFlowSubmitRequest,
 )
 
-from connection import Box, CertificateChanged, LoginRefused, certificate_at, check
+from certificates import FINGERPRINT, NAMES, Certificate, is_older, readable, with_certificate
+from connection import (
+    Box,
+    CertificateChanged,
+    CertificateProblem,
+    LoginRefused,
+    certificate_at,
+    check,
+    remembered,
+)
 from devices import SINGLE_CLICK, Buttons, Home
 
 BOX, LOGIN, READY, CERTIFICATE = "box", "login", "ready", "certificate"
@@ -38,55 +46,94 @@ class FritzBox(PollingPlugin):
     box: Box
     home: Home
     is_login_refused: bool | None = None
-    is_stranger: bool | None = None
-    """Whether the device at the address has another certificate than the box."""
-    saved_certificate: str | None = None
+    certificate_problem: str | None = ""
+    """What is wrong with the certificate. It is empty at first, so that an issue of an earlier run is taken back."""
+    saved_certificate: Certificate | None = None
+    """The one that is known to be in the saved configuration."""
     is_unsaved: bool = False
     """Whether the certificate could not be saved, which is logged once."""
 
     async def connect(self) -> None:
         self._presses: dict[str | None, int | None] = {}
-        self.use(self.configuration)
+        try:
+            self.use(self.configuration)
+        except CertificateProblem as problem:
+            await self._report_certificate(problem)
+            raise
+        self.saved_certificate = self.box.certificate
         self.resources.push_async_callback(self._close)
 
     def use(self, configuration: Mapping[str, Any]) -> None:
         self.box = Box(configuration)
         self.home = Home(self.box)
-        self.saved_certificate = self.box.certificate
+        self.settings = configuration
 
     async def refresh(self) -> None:
         try:
-            self.devices = await self.home.read()
+            refused = await self._read()
             if await self._is_certificate_replaced():
-                self.devices = await self.home.read()
-        except LoginRefused as refused:
-            await self._report_certificate(None)
-            await self._report_login(refused)
-            raise
-        except CertificateChanged as changed:
-            await self._report_certificate(changed)
+                refused = await self._read()
+        except CertificateProblem as problem:
+            await self._report_certificate(problem)
             raise
         await self._report_certificate(None)
-        await self._report_login(None)
+        await self._report_login(refused)
+        if refused is not None:
+            raise refused
         await self._report_presses()
+
+    async def _read(self) -> LoginRefused | None:
+        """Looks again whether another certificate was saved before it takes the first one or refuses a new one."""
+        try:
+            if self.box.is_accepted:
+                try:
+                    self.devices = await self.home.read()
+                    return None
+                except CertificateChanged:
+                    pass
+            await self.go_on(await self._stored())
+            self.devices = await self.home.read()
+        except LoginRefused as refused:
+            return refused
+        return None
 
     async def _close(self) -> None:
         await self.box.close()
 
+    async def _stored(self) -> Mapping[str, Any]:
+        """The configuration as it is now, since another replica or a repair can have saved a certificate.
+
+        The certificate that the instance knows is not forgotten when there is none, or when nobody can tell.
+        """
+        try:
+            stored: Mapping[str, Any] = await _load(self.host, await self._instance_id())
+        except reeve.HostError as error:
+            _log.debug("The configuration could not be read: %s", error.message)
+            stored = self.settings
+        if not stored.get(FINGERPRINT):
+            stored = with_certificate(stored, self.box.certificate)
+        return {**stored, "verifyCertificate": False}
+
+    async def _instance_id(self) -> str:
+        instance_id = (await self.host.host_info()).get("instanceId")
+        assert instance_id is not None
+        return instance_id
+
     async def _is_certificate_replaced(self) -> bool:
-        """Saves the one of an instance which a version made that did not look at it.
+        """Saves the one of an instance which a version made that did not look at it, and the renewal of a saved one.
 
         Another replica can do the same at that time. So the one that was stored counts, which is read once more after
         it was saved.
         """
-        if self.box.certificate is None or self.box.certificate == self.saved_certificate:
+        known = self.box.certificate
+        if known is None or known == self.saved_certificate:
             return False
         try:
-            instance_id = (await self.host.host_info()).get("instanceId")
-            assert instance_id is not None
-            saved = (await self.host.settings_config_get({"instanceId": instance_id}))["config"]
-            if not (stored := saved.get("certificate")):
-                await _save(self.host, instance_id, saved | {"certificate": self.box.certificate})
+            instance_id = await self._instance_id()
+            saved = await _load(self.host, instance_id)
+            stored = remembered(saved)
+            if stored is None or is_older(stored, known, remembered(self.settings)):
+                await _save(self.host, instance_id, with_certificate(saved, known))
                 return False
         except reeve.HostError as error:
             if not self.is_unsaved:
@@ -94,34 +141,33 @@ class FritzBox(PollingPlugin):
             self.is_unsaved = True
             return False
         self.saved_certificate = stored
-        if stored == self.box.certificate:
+        if stored.fingerprint == known.fingerprint:
+            self.box.certificate = stored
             return False
-        await self.box.close()
-        self.use({**saved, "verifyCertificate": False})
+        await self.go_on({**saved, "verifyCertificate": False})
         return True
 
-    async def _report_certificate(self, changed: CertificateChanged | None) -> None:
-        if self.is_stranger is (changed is not None):
+    async def _report_certificate(self, problem: CertificateProblem | None) -> None:
+        text = None if problem is None else problem.message
+        if text == self.certificate_problem:
             return
-        if changed is None:
+        if problem is None:
             await self.host.issue_clear({"code": CERTIFICATE_CHANGED})
         else:
             issue: IssueReport = {
                 "code": CERTIFICATE_CHANGED,
                 "severity": "Error",
-                "message": changed.message,
-                "fixHint": "A FRITZ!Box that made a new certificate, for example after a reset, has another one. Then "
-                "confirm it. Otherwise look which device has the address.",
+                "message": problem.message,
+                "fixHint": problem.hint,
                 "repairFlowId": TRUST,
             }
             await self.host.issue_raise(issue)
-        self.is_stranger = changed is not None
+        self.certificate_problem = text
 
     async def go_on(self, configuration: Mapping[str, Any]) -> None:
         """Uses a configuration that was saved."""
         await self.box.close()
         self.use(configuration)
-        await self.update()
 
     async def _report_login(self, refused: LoginRefused | None) -> None:
         if self.is_login_refused is (refused is not None):
@@ -185,14 +231,15 @@ class FritzBox(PollingPlugin):
         if not answers.get("password"):
             if "password" not in configured:
                 return flows.retry("Enter the password of the user.")
-            kept = ("password", "certificate")
+            kept = ("password", FINGERPRINT, NAMES)
             return flows.finish(answers | {name: configured[name] for name in kept if name in configured})
-        known = configured.get("certificate", "") if answers["host"] == configured.get("host") else ""
+        is_same = answers["host"] == configured.get("host")
+        known = {name: configured[name] for name in (FINGERPRINT, NAMES) if is_same and name in configured}
         try:
-            remembered = await check(answers | {"certificate": known})
+            certificate = await check(answers | known)
         except reeve.PluginError as error:
             return _retry(error)
-        return flows.finish(answers | remembered)
+        return flows.finish(answers | certificate)
 
     @classmethod
     async def repair_flow_start(
@@ -203,7 +250,7 @@ class FritzBox(PollingPlugin):
                 "Another device can pose as the FRITZ!Box with a certificate of its own. Go on only when you know why "
                 "the box has a new one, for example because it was reset."
             )
-            return flows.info(READY, "The certificate of the FRITZ!Box has changed", text)
+            return flows.info(READY, "Confirm the certificate of the FRITZ!Box", text)
         user = None if instance is None else instance.box.user
         return flows.form(LOGIN, "Sign in to the FRITZ!Box", _login_fields(user=user))
 
@@ -214,18 +261,20 @@ class FritzBox(PollingPlugin):
         if request["repairFlowId"] == TRUST:
             return await cls._trust(instance, host, request)
         instance_id, answers = request["pluginInstanceId"], request["answers"]
-        saved = (await host.settings_config_get({"instanceId": instance_id}))["config"]
-        login = {"username": answers["username"], "password": answers["password"]}
+        saved = await _load(host, instance_id)
+        if instance is not None and not saved.get(FINGERPRINT):
+            saved = with_certificate(saved, instance.box.certificate)
+        saved |= {"username": answers["username"], "password": answers["password"]}
         verify = saved.get("verifyCertificate", "").lower() != "false"
-        known = saved.get("certificate", "")
-        configuration = {"host": saved["host"], "verifyCertificate": verify, "certificate": known, **login}
         try:
-            remembered = await check(configuration)
+            certificate = await check({**saved, "verifyCertificate": verify})
         except reeve.PluginError as error:
             return _retry(error)
-        await _save(host, instance_id, saved | login | remembered)
+        saved |= certificate
+        await _save(host, instance_id, saved)
         if instance is not None:
-            await instance.go_on(configuration | remembered)
+            await instance.go_on({**saved, "verifyCertificate": verify})
+            await instance.update()
         return flows.finish()
 
     @classmethod
@@ -233,7 +282,7 @@ class FritzBox(PollingPlugin):
         cls, instance: Self | None, host: reeve.Host, request: RepairFlowSubmitRequest
     ) -> FlowSubmitResponse:
         instance_id = request["pluginInstanceId"]
-        saved = (await host.settings_config_get({"instanceId": instance_id}))["config"]
+        saved = await _load(host, instance_id)
         if request["stepId"] == READY:
             try:
                 now = await asyncio.to_thread(certificate_at, saved["host"].strip())
@@ -242,19 +291,24 @@ class FritzBox(PollingPlugin):
             field = flows.field(
                 "certificate",
                 "Fingerprint",
-                default=now,
+                default=now.fingerprint,
                 description="SHA-256. The browser shows the same one for the certificate when you open the page of the "
                 "FRITZ!Box.",
             )
             return flows.next_step(flows.form(CERTIFICATE, "Trust this certificate?", [field]))
-        certificate = request["answers"]["certificate"].replace(":", "").strip().lower()
-        if not re.fullmatch("[0-9a-f]{64}", certificate):
+        certificate = readable(request["answers"][FINGERPRINT])
+        if certificate is None:
             return flows.retry("A SHA-256 fingerprint has 64 hexadecimal digits.")
-        saved = saved | {"certificate": certificate}
+        saved = with_certificate(saved, Certificate(certificate))
         await _save(host, instance_id, saved)
         if instance is not None:
             await instance.go_on({**saved, "verifyCertificate": False})
+            await instance.update()
         return flows.finish()
+
+
+async def _load(host: reeve.Host, instance_id: str) -> dict[str, str]:
+    return (await host.settings_config_get({"instanceId": instance_id}))["config"]
 
 
 async def _save(host: reeve.Host, instance_id: str, configuration: dict[str, str]) -> None:
@@ -265,7 +319,7 @@ async def _save(host: reeve.Host, instance_id: str, configuration: dict[str, str
 
 def _retry(error: reeve.PluginError) -> FlowSubmitResponse:
     if isinstance(error, CertificateChanged):
-        return flows.retry(f"{error.message} Confirm a new certificate with the repair of that problem first.")
+        return flows.retry(f"{error.message} Confirm the certificate with the repair of that problem first.")
     return flows.retry(error.message)
 
 

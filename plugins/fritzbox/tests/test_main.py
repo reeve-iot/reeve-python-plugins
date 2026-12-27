@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import ssl
 import time
 import unittest
 from collections.abc import Mapping
@@ -12,6 +13,7 @@ from reeve.testing import Harness, Instance
 
 import connection
 import simulator
+from authority import Authority, Made, self_signed
 from main import CERTIFICATE_CHANGED, LOGIN_REFUSED, SIGN_IN, TRUST, FritzBox
 
 ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
@@ -229,16 +231,7 @@ class RefusedLoginTests(MainTests):
         self.assertEqual(request["config"], saved | {"password": box.password})
 
 
-class CertificateTests(MainTests):
-    async def test_the_certificate_of_a_box_is_accepted_only_when_the_check_is_off(self) -> None:
-        box = await self.listen(is_secure=True)
-
-        await self.assert_does_not_start(box, "certificate")
-        self.assertEqual(box.asked, 0)
-        await self.start(box, verifyCertificate=False, certificate=box.certificate)
-
-        self.assertTrue(self.reeve.online[PLUG])
-
+class CertificateHelpers(MainTests):
     async def replaced(self, box: simulator.Box, instance: Instance | None = None) -> simulator.Box:
         """Another device with a certificate of its own takes the address of the box."""
         await box.close()
@@ -259,13 +252,56 @@ class CertificateTests(MainTests):
     def saved(self, box: simulator.Box, **changes: str) -> dict[str, str]:
         saved = {**box.configuration, "verifyCertificate": "False", **changes}
         self.reeve.answer("settings.config.get", {"config": saved})
+        self.reeve.answer("host.info", INFO)
         return saved
 
-    async def start_unchecked(self, box: simulator.Box, certificate: str | None) -> Instance:
-        return await self.start(box, verifyCertificate=False, certificate=certificate)
+    def keep(self, configuration: dict[str, str]) -> dict[str, str]:
+        """Settings that remember what is saved."""
+
+        def save(request: Any) -> None:
+            stored.clear()
+            stored.update(request["config"])
+
+        stored = dict(configuration)
+        self.reeve.answer("host.info", INFO)
+        self.reeve.answer("settings.config.get", lambda _: {"config": dict(stored)})
+        self.reeve.answer("settings.config.save", save)
+        return stored
+
+    async def sign_in(self, instance: Instance | None, box: simulator.Box) -> Any:
+        request = {"repairFlowId": SIGN_IN, "flowId": "p0Lw_1aa", "userId": ID, "pluginInstanceId": ID, "issueId": ID}
+        request |= {"stepId": "login", "answers": {"username": box.user, "password": box.password}}
+        return await (instance or self.reeve).call("repair_flow.submit", request | {"priorStepAnswers": {}})
+
+    async def start_unchecked(self, box: simulator.Box, certificate: str | None = None, **changes: Any) -> Instance:
+        return await self.start(box, verifyCertificate=False, certificate=certificate, **changes)
+
+    async def refused(self, box: simulator.Box) -> Instance:
+        """An instance whose password the box does not accept any more."""
+        instance = await self.start_unchecked(box)
+        box.password = "Neu-Ö8"
+        box.secrets.append(box.password)
+        box.sessions.clear()
+        await self.reeve.advance(30)
+        self.assertEqual(self.reeve.asked("issue.raise")[-1]["code"], LOGIN_REFUSED)
+        box.blocked_seconds = 0
+        return instance
+
+
+class CertificateTests(CertificateHelpers):
+    async def test_the_certificate_of_a_box_is_accepted_only_when_the_check_is_off(self) -> None:
+        box = await self.listen(is_secure=True)
+
+        await self.assert_does_not_start(box, "certificate")
+        self.assertEqual(box.asked, 0)
+        self.saved(box, certificate=box.certificate)
+        await self.start(box, verifyCertificate=False, certificate=box.certificate)
+
+        self.assertTrue(self.reeve.online[PLUG])
 
     async def test_a_device_with_another_certificate_gets_no_answer_to_a_login(self) -> None:
         box = await self.listen(is_secure=True)
+        self.saved(box, certificate=box.certificate)
         instance = await self.start_unchecked(box, box.certificate)
 
         other = await self.replaced(box, instance)
@@ -284,6 +320,7 @@ class CertificateTests(MainTests):
     async def test_a_new_certificate_is_trusted_once_it_is_confirmed(self) -> None:
         box = await self.listen(is_secure=True)
         saved = self.saved(box, certificate=box.certificate)
+        self.keep(saved)
         instance = await self.start_unchecked(box, box.certificate)
         other = await self.replaced(box, instance)
 
@@ -311,19 +348,6 @@ class CertificateTests(MainTests):
 
         self.assertEqual((wrong["kind"], done["kind"]), ("Retry", "Finish"))
         self.assertEqual(self.reeve.asked("settings.config.save")[-1]["config"]["certificate"], box.certificate)
-
-    def keep(self, configuration: dict[str, str]) -> dict[str, str]:
-        """Settings that remember what is saved."""
-
-        def save(request: Any) -> None:
-            stored.clear()
-            stored.update(request["config"])
-
-        stored = dict(configuration)
-        self.reeve.answer("host.info", INFO)
-        self.reeve.answer("settings.config.get", lambda _: {"config": dict(stored)})
-        self.reeve.answer("settings.config.save", save)
-        return stored
 
     async def test_an_instance_from_before_the_update_remembers_the_certificate(self) -> None:
         box = await self.listen(is_secure=True)
@@ -364,10 +388,111 @@ class CertificateTests(MainTests):
                 await self.reeve.advance(60)
                 self.assertEqual((stored["certificate"], box.asked), ("ab" * 32, asked))
 
-    async def test_a_device_that_refuses_the_login_is_not_remembered(self) -> None:
+    async def test_a_box_that_refuses_the_login_is_remembered(self) -> None:
         box = await self.listen(is_secure=True)
+        stored = self.keep(self.saved(box, password="wrong"))
+
         await self.assert_does_not_start(box, "does not accept", verifyCertificate=False, password="wrong")
-        self.assertEqual(self.reeve.asked("settings.config.save"), [])
+        self.assertEqual(stored["certificate"], box.certificate)
+        other = await self.replaced(box)
+        answer = await self.sign_in(None, box)
+
+        self.assertEqual((answer["kind"], other.asked), ("Retry", 0))
+
+    async def test_a_new_login_goes_only_to_the_box_that_the_instance_knows(self) -> None:
+        box = await self.listen(is_secure=True)
+        stored = self.keep(self.saved(box))
+        self.reeve.answer("settings.config.save", reeve.HostError("The settings are away.", "INTERNAL"))
+        instance = await self.refused(box)
+        self.keep(stored)
+        other = await self.replaced(box)
+
+        answer = await self.sign_in(instance, box)
+
+        self.assertIn("another certificate", answer["message"])
+        self.assertEqual((answer["kind"], other.asked), ("Retry", 0))
+
+    async def test_a_new_certificate_is_no_reason_to_forget_the_known_one(self) -> None:
+        box = await self.listen(is_secure=True)
+        for is_away in (True, False):
+            with self.subTest(is_away=is_away):
+                self.saved(box)
+                self.reeve.answer("settings.config.save", reeve.HostError("The settings are away.", "INTERNAL"))
+                instance = await self.start_unchecked(box)
+                if is_away:
+                    self.reeve.answer("settings.config.get", reeve.HostError("The settings are away.", "INTERNAL"))
+                other = await self.replaced(box, instance)
+                await self.reeve.advance(30)
+                with self.assertRaisesRegex(reeve.PluginError, "another certificate"):
+                    await instance.command(PLUG, TURN_OFF)
+                self.assertIn("another certificate", (await self.health(instance))["message"])
+                self.assertEqual(other.asked, 0)
+                await instance.stop()
+                await other.close()
+                await box.listen()
+
+    async def test_the_stored_certificate_is_read_before_the_first_connection(self) -> None:
+        box = await self.listen(is_secure=True)
+        self.keep(self.saved(box, certificate="ab" * 32))
+
+        await self.assert_does_not_start(box, "another certificate", verifyCertificate=False)
+
+        self.assertEqual(box.asked, 0)
+
+    async def test_a_certificate_that_was_confirmed_elsewhere_is_used(self) -> None:
+        box = await self.listen(is_secure=True)
+        stored = self.keep(self.saved(box, certificate=box.certificate))
+        await self.start_unchecked(box, box.certificate)
+        await box.renew(self_signed("fritz.box"))
+        await self.reeve.advance(30)
+        self.assertFalse(self.reeve.online[PLUG])
+
+        stored["certificate"] = box.certificate
+        await self.reeve.advance(60)
+
+        self.assertTrue(self.reeve.online[PLUG])
+
+    async def test_a_fingerprint_is_read_as_people_write_it(self) -> None:
+        box = await self.listen(is_secure=True)
+        written = f" {':'.join(box.certificate[at : at + 2] for at in range(0, 64, 2)).upper()} "
+        self.keep(self.saved(box, certificate=written))
+
+        await self.start_unchecked(box, written)
+
+        self.assertTrue(self.reeve.online[PLUG])
+
+    async def test_an_unreadable_fingerprint_is_told_and_repaired(self) -> None:
+        box = await self.listen(is_secure=True)
+        stored = self.keep(self.saved(box, certificate="zz"))
+
+        await self.assert_does_not_start(
+            box, "fingerprint .* cannot be read", verifyCertificate=False, certificate="zz"
+        )
+        [issue] = self.reeve.asked("issue.raise")
+        self.assertEqual((issue["code"], issue["repairFlowId"], box.asked), (CERTIFICATE_CHANGED, TRUST, 0))
+        self.assertNotIn("another certificate", issue["message"])
+        form = await self.trust(None, "ready")
+        await self.trust(None, "certificate", certificate=form["step"]["fields"][0]["defaultValue"])
+
+        self.assertEqual(stored["certificate"], box.certificate)
+
+    async def test_a_fingerprint_that_is_not_used_is_not_read(self) -> None:
+        box = await self.listen()
+
+        await self.start_unchecked(box, "zz")
+
+        self.assertTrue(self.reeve.online[PLUG])
+
+    async def test_a_proxy_is_not_between_the_plugin_and_the_box(self) -> None:
+        box, proxy = await self.listen(is_secure=True), await self.listen()
+        self.keep(self.saved(box, certificate=box.certificate))
+        ways = {"HTTPS_PROXY": proxy.address, "https_proxy": proxy.address, "NO_PROXY": "", "no_proxy": ""}
+
+        with patch.dict("os.environ", ways):
+            await self.start_unchecked(box, box.certificate)
+
+        self.assertTrue(self.reeve.online[PLUG])
+        self.assertEqual(proxy.connections, 0)
 
     async def test_a_new_login_goes_only_to_the_box_that_is_known(self) -> None:
         box = await self.listen(is_secure=True)
@@ -391,6 +516,134 @@ class CertificateTests(MainTests):
         await self.assert_does_not_start(
             box, "offers no encrypted connection", host=box.address.replace("http:", "https:")
         )
+
+
+class RenewalTests(CertificateHelpers):
+    """The box has a certificate of an authority, and its address is not the name in it."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.authority = Authority()
+        self.enterContext(self.authority.trusted())
+
+    async def prepare(self, made: Made, **changes: str) -> tuple[simulator.Box, dict[str, str]]:
+        box = await self.listen(is_secure=True)
+        await box.renew(made)
+        return box, self.keep(self.saved(box, **changes))
+
+    async def test_a_renewed_certificate_is_remembered(self) -> None:
+        for name, address in (("box.example", "127.0.0.1"), ("localhost", "localhost"), ("*.box.example", "127.0.0.1")):
+            for is_running in (True, False):
+                with self.subTest(name=name, is_running=is_running):
+                    box, stored = await self.prepare(self.authority.signed("other.example", name))
+                    stored["host"] = stored["host"].replace("127.0.0.1", address)
+                    instance = await self.start_unchecked(box, host=stored["host"])
+                    self.assertEqual(
+                        (stored["certificate"], stored["certificateNames"]),
+                        (box.certificate, f"other.example,{name}"),
+                    )
+
+                    if not is_running:
+                        await instance.stop()
+                    await box.renew(self.authority.signed(name))
+                    if is_running:
+                        await self.reeve.advance(30)
+                    else:
+                        instance = self.reeve.create(**stored)
+                        await instance.start()
+
+                    self.assertTrue(self.reeve.online[PLUG])
+                    self.assertEqual((stored["certificate"], stored["certificateNames"]), (box.certificate, name))
+                    self.assertEqual(self.reeve.asked("issue.raise"), [])
+                    saves = len(self.reeve.asked("settings.config.save"))
+                    await self.reeve.advance(3 * 30)
+                    self.assertEqual(len(self.reeve.asked("settings.config.save")), saves)
+                    await instance.stop()
+
+    async def test_no_other_certificate_is_a_renewal(self) -> None:
+        stranger = Authority()
+        others = {
+            "another name": self.authority.signed("other.example"),
+            "another authority": stranger.signed("box.example"),
+            "its own": self_signed("box.example"),
+            "expired": self.authority.signed("box.example", is_expired=True),
+        }
+        for reason, made in others.items():
+            with self.subTest(reason=reason):
+                box, stored = await self.prepare(self.authority.signed("box.example"))
+                instance = await self.start_unchecked(box)
+                known, box.asked = dict(stored), 0
+
+                await box.renew(made)
+                await self.reeve.advance(2 * 30)
+
+                self.assertIn("another certificate", (await self.health(instance))["message"])
+                self.assertEqual((box.asked, stored), (0, known))
+                self.assertEqual(self.reeve.asked("issue.raise")[-1]["code"], CERTIFICATE_CHANGED)
+                await instance.stop()
+
+    async def test_a_name_that_the_device_vouched_for_itself_counts_for_nothing(self) -> None:
+        box, stored = await self.prepare(self_signed("box.example"))
+        instance = await self.start_unchecked(box)
+        self.assertNotIn("certificateNames", stored)
+        box.asked = 0
+
+        await box.renew(self.authority.signed("box.example"))
+        await self.reeve.advance(30)
+
+        self.assertIn("another certificate", (await self.health(instance))["message"])
+        self.assertEqual(box.asked, 0)
+
+    async def test_a_certificate_that_is_shown_only_for_the_name_is_no_renewal(self) -> None:
+        box, _ = await self.prepare(self.authority.signed("box.example"))
+        instance = await self.start_unchecked(box)
+        box.asked = 0
+
+        real, _ = self.authority.signed("box.example")
+        own, fingerprint = self.authority.signed("other.example")
+
+        def show(connection: ssl.SSLObject, name: str | None, _: ssl.SSLContext) -> None:
+            if name is not None:
+                connection.context = real
+
+        own.sni_callback = show
+        await box.renew((own, fingerprint))
+        await self.reeve.advance(30)
+
+        self.assertIn("another certificate", (await self.health(instance))["message"])
+        self.assertEqual(box.asked, 0)
+
+    async def test_the_names_are_kept_when_the_certificate_expires(self) -> None:
+        expired = self.authority.signed("box.example", is_expired=True)
+        box, stored = await self.prepare(expired, certificate=expired[1], certificateNames="box.example")
+        await self.start_unchecked(box, **{name: stored[name] for name in ("certificate", "certificateNames")})
+        self.assertEqual(self.reeve.asked("settings.config.save"), [])
+
+        await box.renew(self.authority.signed("box.example"))
+        await self.reeve.advance(30)
+
+        self.assertTrue(self.reeve.online[PLUG])
+        self.assertEqual(stored["certificate"], box.certificate)
+
+    async def test_a_confirmed_certificate_brings_its_own_names(self) -> None:
+        box, stored = await self.prepare(self.authority.signed("box.example"))
+        instance = await self.start_unchecked(box)
+        await box.renew(self.authority.signed("other.example"))
+        await self.reeve.advance(30)
+
+        await self.trust(instance, "certificate", certificate=box.certificate)
+
+        self.assertEqual((stored["certificate"], stored["certificateNames"]), (box.certificate, "other.example"))
+
+    async def test_a_new_login_goes_to_a_box_with_a_renewed_certificate(self) -> None:
+        box, stored = await self.prepare(self.authority.signed("box.example"))
+        instance = await self.refused(box)
+        await box.renew(self.authority.signed("box.example"))
+
+        answer = await self.sign_in(instance, box)
+
+        self.assertEqual((answer["kind"], stored["certificate"]), ("Finish", box.certificate))
+        self.assertTrue(self.reeve.online[PLUG])
 
 
 class SlowBoxTests(MainTests):
