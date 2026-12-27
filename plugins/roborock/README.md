@@ -9,10 +9,6 @@ It is a port of the Home Assistant integration `roborock` and uses the same libr
 **The interface is unofficial.** Roborock has not published it and does not support its use. It was worked out from the
 app, can change at any time, and Roborock may cut the access of Reeve or of your account.
 
-**The plugin was never tried with a real device or a real account.** Its tests use the simulators of the device library,
-which has none for a Q7 with a model name that contains `sc`. For such a Q7 the tests use messages made up after the
-test data of the library and of Home Assistant, so expect it to be the least reliable.
-
 The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
 
 ## Configuration
@@ -100,12 +96,12 @@ the block **Get Raw Device Property** and set those that can be set with **Set R
 That goes for the codes 500 to 699 of the library's table, which are faults of the vacuum itself, except `low_battery`,
 `low_battery_shutdown`, `long_sleep` and `map_changed`. The other codes are notices about a cleaning, such as
 `cleaning_complete` or `cannot_reach_target`, and do not change the activity. A code without a word in the table is
-named by its number, as `fault_504` or `unknown (4711)`, and `none` appears only when the vacuum reports no fault. Where
-the line between faults and notices lies was read from the texts of the table and not tried on a vacuum.
+named by its number, as `fault_504` or `unknown (4711)`, and `none` appears only when the vacuum reports no fault. An
+automation that must not miss a problem looks at `fault` and not only at the activity.
 
 **A Q7 that never comes online** although it works in the app may be a model that does not know one of the values the
-plugin asks for and refuses the whole question. Whether there is such a model is not known. The health of the instance
-names this possibility. Please report the model.
+plugin asks for and refuses the whole question. The health of the instance names this possibility. Please report the
+model.
 
 Not supported:
 
