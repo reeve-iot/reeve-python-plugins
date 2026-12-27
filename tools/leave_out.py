@@ -30,6 +30,8 @@ from typing import Any
 from plugins import ROOT, pythons
 
 PLATFORMS = ("linux-x64", "linux-arm64")
+GZIP = b"\x1f\x8b"
+"""What a file begins with that is compressed with gzip."""
 ARCHIVES = (".7z", ".bz2", ".egg", ".gz", ".pyz", ".tar", ".tgz", ".whl", ".xz", ".zip", ".zst")
 UNCHANGED = "Nothing else is changed."
 OWN = """
@@ -148,7 +150,8 @@ def check(layer: Path, left_out: Iterable[LeftOut]) -> None:
             if (file := tar.extractfile(member)) is None:
                 continue
             content = file.read()
-            if member.name.endswith(ARCHIVES) or zipfile.is_zipfile(io.BytesIO(content)):
+            is_archive = content.startswith(GZIP) or zipfile.is_zipfile(io.BytesIO(content))
+            if member.name.endswith(ARCHIVES) or is_archive:
                 raise LeaveOutError(f"{layer}: {member.name} is an archive, into which nobody looks.")
             for mark in marks:
                 if mark.encode() in content:
