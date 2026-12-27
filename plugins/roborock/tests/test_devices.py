@@ -508,7 +508,7 @@ class Q7Tests(RoborockTests):
                 state = self.reeve.states["q7"]
                 self.assertEqual((state["activity"], state["batteryLevel"]), ("cleaning", 100))
                 self.assertIsNone(properties(state)["mopLeft" if unknown == {"mop_life"} else "fault"])
-                self.assertLessEqual(len(robot.questions), 16)
+                self.assertEqual([len(question) for question in robot.questions], [13] + 13 * [1])
 
                 robot.questions.clear()
                 await self.reeve.advance(2 * TURN)

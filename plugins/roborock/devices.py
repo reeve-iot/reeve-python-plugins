@@ -880,23 +880,23 @@ class Q7Vacuum(Unit[Q7]):
         try:
             answer = await self._ask(self._asked)
         except Refused:
-            await self._ask([RoborockB01Props.STATUS])
-            self._asked = await self._known(self._asked)
-            answer = await self._ask(self._asked)
+            answer = await self._ask_one_by_one()
         self.api.fault = answer.pop("fault", None)
         self.api.values = B01Props.from_dict(answer)
 
     async def _ask(self, values: Sequence[RoborockB01Props]) -> dict[str, Any]:
         return await self.api.api.send(RoborockB01Q7Methods.GET_PROP, {"property": values})
 
-    async def _known(self, values: list[RoborockB01Props]) -> list[RoborockB01Props]:
-        """Halves a question that the vacuum refuses, until those values are left out that its model does not know."""
-        try:
-            await self._ask(values)
-        except Refused:
-            middle = len(values) // 2
-            return [*await self._known(values[:middle]), *await self._known(values[middle:])] if middle else []
-        return values
+    async def _ask_one_by_one(self) -> dict[str, Any]:
+        """Finds the values that the model does not know, for which it refuses a whole question. All know the status."""
+        first, *others = self._asked
+        answer, known = await self._ask([first]), [first]
+        for value in others:
+            with suppress(Refused):
+                answer |= await self._ask([value])
+                known.append(value)
+        self._asked = known
+        return answer
 
     @property
     @override
