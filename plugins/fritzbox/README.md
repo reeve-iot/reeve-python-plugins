@@ -53,6 +53,3 @@ authority, such as one for its MyFRITZ! name.
   one.
 - A lamp that cannot show every colour gets the nearest one of those it has.
 - Every detector is a contact, because the box does not say what it detects.
-
-Not ported: templates, the next change of a schedule, the time until which a boost or an open window lasts, starting the
-open window mode, error codes, the alarm of a blind, the offset of a temperature and the version of the firmware.

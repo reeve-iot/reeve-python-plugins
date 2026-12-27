@@ -98,7 +98,7 @@ A port is written anew on the device library of the integration. It contains no 
 6. **Test** the mapping of values, the library against the simulator, and the plugin as Reeve asks it: start, every kind of
    device, every command, a wrong login, a device that is away and returns, a device of another maker. A stand-in for a
    class of the library is not accepted, because it hides where the library behaves differently.
-7. **Document** what is ported and what is not in the README of the plugin. Add the plugin to the table in
+7. **Document** what is ported in the README of the plugin. Add the plugin to the table in
    [README.md](README.md), its integration to [NOTICE](NOTICE) and a section to [CHANGELOG.md](CHANGELOG.md).
 
 A plugin whose packages are all pure Python, or built for the stable ABI, says `"python": { "minimum": "3.14" }`. One with a

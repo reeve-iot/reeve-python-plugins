@@ -6,11 +6,8 @@ network, without the cloud. One instance of the plugin is one Shelly device.
 It is a port of the Home Assistant integration `shelly` and uses the same library,
 [`aioshelly`](https://github.com/home-assistant-libs/aioshelly).
 
-It works with devices of generation 2 and later: Plus, Pro, Gen3 and Gen4. These are refused:
-
-- Devices of generation 1, such as Shelly 1, Shelly 2.5 and the first Shelly Plug S. They speak another protocol.
-- Devices that sleep on a battery, such as the H&T and Smoke models. They call the smart home when they wake up, and a
-  plugin cannot receive that.
+It works with devices of generation 2 and later, which are Plus, Pro, Gen3 and Gen4, that stay connected to the network
+all the time.
 
 The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
 
@@ -44,13 +41,7 @@ A device with several channels has a device in Reeve for each, with the name tha
 number. A relay that works for a cover or a thermostat is not a switch.
 
 The device reports each change itself. While a cover moves, the plugin asks for its position every second. When the
-connection breaks, the plugin connects again at once and then every 15 seconds. Button presses in between are lost.
-
-Not ported: inputs that are set to "Switch" or are analog or counters, thermostats, radiator valves, irrigation and
-water valves, the EV charger, the fragrance diffuser Cury, LED strips with effects (`ledstrip`), cameras and media
-players, the BLU gateway and everything behind it, scripts, virtual components, key-value storage, firmware updates,
-restarts, muting an alarm, apparent and reactive power, power factor, frequency, the temperature of the device itself,
-Wi-Fi strength and uptime.
+connection breaks, the plugin connects again at once and then every 15 seconds.
 
 ## Packages that are left out
 

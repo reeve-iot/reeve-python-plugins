@@ -44,7 +44,3 @@ are its own: it is dark while the whole is off, although it says that it is on.
 |---|---|
 | Temperature | Temperature, for example a DS18B20 |
 | Temperature and humidity | SHT |
-
-Not ported: presets, playlists, palettes, the second and third colour, warm and cold white apart, effect intensity,
-reverse and freeze, the nightlight, sync, live data, the estimated current, other measurements of the device itself,
-restart and firmware updates.
