@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 import logging
 import socket
@@ -33,6 +34,15 @@ INFO = {
     "services": [],
     "instanceId": ID,
 }
+
+
+class WithoutIpv6(socket.socket):
+    """The sockets of a computer that has no IPv6."""
+
+    def __init__(self, family: int = -1, *rest: Any, **options: Any) -> None:
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+        super().__init__(family, *rest, **options)
 
 
 class Log(logging.Handler):
@@ -623,6 +633,24 @@ class RenewalTests(CertificateHelpers):
             for is_silent in (False, True):
                 with self.subTest(order=order, is_silent=is_silent):
                     await self.assert_renewed_and_told(order, is_silent=is_silent)
+
+    async def test_an_address_of_a_kind_that_this_computer_does_not_have_is_left_out(self) -> None:
+        def addresses(host: str, port: int, *_: Any, **__: Any) -> list[Any]:
+            rest = (socket.SOCK_STREAM, socket.IPPROTO_TCP, "")
+            return [(socket.AF_INET6, *rest, ("::1", port, 0, 0)), (socket.AF_INET, *rest, ("127.0.0.1", port))]
+
+        for made in (self.authority.signed("box.example"), self_signed("box.example")):
+            box, stored = await self.prepare(made)
+            stored["host"] = stored["host"].replace("127.0.0.1", "box.example")
+            with (
+                self.subTest(names=stored.get("certificateNames")),
+                patch("socket.getaddrinfo", addresses),
+                patch("socket.socket", WithoutIpv6),
+            ):
+                instance = await self.start_unchecked(box, host=stored["host"])
+                self.assertTrue(self.reeve.online[PLUG])
+                self.assertEqual(stored["certificate"], box.certificate)
+                await instance.stop()
 
     async def assert_renewed_and_told(self, order: tuple[str, str], *, is_silent: bool) -> None:
         def addresses(host: str, port: int, *_: Any, **__: Any) -> list[Any]:
