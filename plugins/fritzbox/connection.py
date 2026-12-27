@@ -9,10 +9,11 @@ no message.
 
 import asyncio
 import logging
+import socket
 import ssl
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, suppress
-from typing import Any, cast, override
+from typing import Any, override
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
@@ -28,7 +29,7 @@ from certificates import Certificate, accept, fields_of, look, remembered_in
 
 REQUEST_SECONDS = 20
 CONNECT_SECONDS = 3
-"""For each address of a name, as one of them can be silent."""
+"""For each address of a name that has several, as one of them can be silent."""
 TIMEOUT_SECONDS = 25
 SIGN_OUT_SECONDS = 2
 
@@ -94,6 +95,14 @@ class _Library(Fritzhome):
             )
         return session, challenge, blocked_seconds
 
+    def hurry(self, host: str) -> None:
+        """Gives an address of the box less time for a connection when the name has others."""
+        try:
+            addresses = {address for *_, address in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+        except OSError:
+            addresses = set[Any]()
+        self._timeout = (CONNECT_SECONDS, REQUEST_SECONDS) if len(addresses) > 1 else REQUEST_SECONDS
+
     def close(self) -> None:
         if self._session is not None:
             self._session.close()
@@ -119,7 +128,7 @@ class Box:
             self.user,
             configuration["password"],
             ssl_verify=is_certificate_checked,
-            timeout=cast("Any", (CONNECT_SECONDS, REQUEST_SECONDS)),
+            timeout=REQUEST_SECONDS,
         )
         self._turn = asyncio.Lock()
         self._thread: asyncio.Task[Any] | None = None
@@ -184,6 +193,7 @@ class Box:
     def _sign_in(self) -> None:
         self._is_signed_in = False
         if not self._is_refused:
+            self.library.hurry(_place(self.address)[0])
             try:
                 self.library.login()
             except LoginError:
@@ -269,7 +279,7 @@ def _reaching(address: str) -> Generator[None]:
 
 
 def _place(address: str) -> tuple[str, int]:
-    parts = urlsplit(address)
+    parts = urlsplit(address if "://" in address else f"http://{address}")
     return parts.hostname or "", parts.port or 443
 
 

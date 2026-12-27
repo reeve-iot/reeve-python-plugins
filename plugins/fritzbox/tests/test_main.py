@@ -634,6 +634,21 @@ class RenewalTests(CertificateHelpers):
                 with self.subTest(order=order, is_silent=is_silent):
                     await self.assert_renewed_and_told(order, is_silent=is_silent)
 
+    async def test_only_a_name_with_several_addresses_hurries_the_box(self) -> None:
+        def addresses(host: str, port: int | None, *_: Any, **__: Any) -> list[Any]:
+            kind = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "")
+            return [(*kind, (address, port or 0)) for address in known]
+
+        box, stored = await self.prepare(self_signed("fritz.box"))
+        host = stored["host"] = stored["host"].replace("127.0.0.1", "box.example")
+        with patch("socket.getaddrinfo", addresses), patch.object(connection, "CONNECT_SECONDS", 0.0001):
+            known = ["127.0.0.1"]
+            instance = await self.start_unchecked(box, host=host)
+            self.assertTrue(self.reeve.online[PLUG])
+            await instance.stop()
+            known = ["127.0.0.1", OTHER_ADDRESS]
+            await self.assert_does_not_start(box, "does not answer", host=host, verifyCertificate=False)
+
     async def test_an_address_of_a_kind_that_this_computer_does_not_have_is_left_out(self) -> None:
         def addresses(host: str, port: int, *_: Any, **__: Any) -> list[Any]:
             rest = (socket.SOCK_STREAM, socket.IPPROTO_TCP, "")
