@@ -1,4 +1,5 @@
 import base64
+import gzip
 import json
 import logging
 import unittest
@@ -58,6 +59,14 @@ class RoborockTests(unittest.IsolatedAsyncioTestCase):
 
     def _delete(self, request: Any) -> dict[str, Any]:
         return {"deleted": self.storage.pop(request["key"], None) is not None}
+
+    def stored(self) -> Any:
+        """What the plugin keeps about the devices."""
+        return json.loads(gzip.decompress(base64.b64decode(self.storage["devices"])))
+
+    def store(self, **changes: Any) -> None:
+        text = json.dumps(self.stored() | changes)
+        self.storage["devices"] = base64.b64encode(gzip.compress(text.encode())).decode()
 
     async def listen(self, *robots: Any) -> Cloud:
         cloud = Cloud(*robots)

@@ -65,6 +65,7 @@ ASKED_ALL_DAY = (
     f"The cloud of Roborock was asked {DAILY_REQUESTS} times in a day, and it blocks an address that asks too often. "
     "The plugin asks again as soon as a day has passed since the first of them."
 )
+GOES_ON = "New devices and names of rooms can be missing until then."
 NOT_STORED = (
     "Reeve cannot store when Roborock was asked, so the plugin does not ask for the devices: "
     "Roborock blocks an address that asks too often."
@@ -195,6 +196,8 @@ class Store(Cache):
         self._is_away = False
         self.failure = ""
         """What went wrong when the list of devices was last asked for."""
+        self.has_skipped = False
+        """Whether something was not asked for because of the limit of a day."""
 
     @override
     async def get(self) -> CacheData:
@@ -248,7 +251,13 @@ class Store(Cache):
 
     @property
     def may_ask(self) -> bool:
-        return _may_ask(self._home) and self.has_requests_left
+        return self._is_due(self._home)
+
+    def _is_due(self, asked: Asked) -> bool:
+        if not _may_ask(asked):
+            return False
+        self.has_skipped |= not self.has_requests_left
+        return self.has_requests_left
 
     @property
     def has_requests_left(self) -> bool:
@@ -256,7 +265,7 @@ class Store(Cache):
 
     def _requests_of_today(self) -> list[float]:
         now = time.time()
-        return [moment for moment in self._requests if 0 <= now - moment < DAY_SECONDS]
+        return [moment for moment in self._requests if abs(now - moment) < DAY_SECONDS]
 
     async def ask_home(self) -> bool:
         """Notes that the list of devices is asked for now. It must not be when this says no."""
@@ -277,7 +286,7 @@ class Store(Cache):
         """The names of the rooms of the home or of a shared device, asked for as rarely as the devices."""
         async with self._asking:
             asked = self._rooms.setdefault(place, _never())
-            if _may_ask(asked) and self.has_requests_left and await self._note(asked):
+            if self._is_due(asked) and await self._note(asked):
                 try:
                     self._names[place] = [room.as_dict() for room in await ask()]
                 except Exception:
@@ -312,7 +321,8 @@ def _may_ask(asked: Asked) -> bool:
 
 
 def _is_recent(moment: float) -> bool:
-    return 0 <= time.time() - moment < HOME_INTERVAL_SECONDS
+    """A clock that was set back makes a moment lie in the future, which is no reason to ask again."""
+    return abs(time.time() - moment) < HOME_INTERVAL_SECONDS
 
 
 class RoomNames(UserWebApiClient):
@@ -363,6 +373,7 @@ class Account:
     async def join(self, session: aiohttp.ClientSession) -> None:
         """Gets the list of devices and connects to each. One that does not answer is tried again in the background."""
         await self.close()
+        self._store.has_skipped = False
         client = Client(self._signed_in.username, self._signed_in.server, session)
         await self._update_home(client)
         names = RoomNames(client, self._signed_in.data, self._store)

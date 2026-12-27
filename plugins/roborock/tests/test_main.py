@@ -7,7 +7,7 @@ from roborock.data import UserData
 from roborock.exceptions import RoborockException
 
 from cases import RoborockTests
-from connection import DAILY_REQUESTS, HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS
+from connection import DAILY_REQUESTS, DAY_SECONDS, HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS
 from main import SIGN_IN, SIGN_IN_REFUSED
 from simulator import CODE, EMAIL, Unreached, Vacuum
 
@@ -111,6 +111,46 @@ class RequestTests(RoborockTests):
                 instance = await self.start_instance(cloud)
             self.assertEqual(self.reeve.devices.keys(), known)
         self.assertEqual(cloud.home_requests, 2)
+
+    async def test_a_new_device_that_has_to_wait_for_the_next_day_is_told_and_comes_by_itself(self) -> None:
+        cloud, instance = await self.start(Vacuum())
+        await instance.stop()
+        cloud.robots["second"] = Vacuum("second", "Marvin")
+        cloud.now += HOME_INTERVAL_SECONDS
+        self.store(requests=[cloud.now - 1000] * DAILY_REQUESTS)
+
+        instance = await self.start_instance(cloud)
+        self.assertEqual((cloud.home_requests, self.reeve.devices.keys()), (1, {"vacuum"}))
+        health = await self.health(instance)
+        self.assertEqual(health["status"], "Degraded")
+        self.assertIn("40 times in a day", health["message"])
+        self.assertIn("New devices", health["message"])
+        self.assertEqual(len([line for line in self.log.lines if "40 times in a day" in line]), 1)
+        await self.reeve.advance(10 * TURN)
+        self.assertEqual(cloud.home_requests, 1)
+
+        cloud.now += DAY_SECONDS - 1000
+        with cloud.forget_requests():
+            await self.reeve.advance(4 * TURN)
+
+        self.assertEqual((cloud.home_requests, self.reeve.devices.keys()), (2, {"vacuum", "second"}))
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+    async def test_a_clock_that_goes_back_does_not_reset_the_limits(self) -> None:
+        cloud, instance = await self.start(Vacuum())
+        await instance.stop()
+        cloud.now -= 60
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+        self.assertEqual(cloud.home_requests, 1)
+        await instance.stop()
+
+        self.store(requests=[cloud.now] * DAILY_REQUESTS)
+        cloud.now -= 5 * HOME_INTERVAL_SECONDS
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+        self.assertEqual(cloud.home_requests, 1)
+        self.assertIn("40 times in a day", (await self.health(instance))["message"])
 
     async def test_the_known_devices_work_without_the_cloud(self) -> None:
         cloud, instance = await self.start(Vacuum())
