@@ -65,6 +65,8 @@ class SynologyDsm(PollingPlugin):
     stranger: str | None = ""
     """What is wrong with the certificate, if anything, and empty at first for the same reason."""
     saved_certificate: str | None = None
+    is_unsaved: bool = False
+    """Whether the certificate could not be saved, which is logged once."""
 
     async def connect(self) -> None:
         self.saved_certificate = self.configuration.get("certificate") or None
@@ -103,7 +105,9 @@ class SynologyDsm(PollingPlugin):
                 await _save(self.host, instance_id, saved | {"certificate": self.nas.certificate})
                 return False
         except reeve.HostError as error:
-            _log.warning("The certificate of the NAS could not be saved: %s", error.message)
+            if not self.is_unsaved:
+                _log.warning("The certificate of the NAS could not be saved: %s", error.message)
+            self.is_unsaved = True
             return False
         self.saved_certificate = stored
         if stored == self.nas.certificate:
