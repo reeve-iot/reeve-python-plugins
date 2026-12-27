@@ -14,3 +14,4 @@ plugins/fritzbox: homeassistant/components/fritzbox
 plugins/hue: homeassistant/components/hue
 plugins/synology-dsm: homeassistant/components/synology_dsm
 plugins/shelly: homeassistant/components/shelly
+plugins/roborock: homeassistant/components/roborock

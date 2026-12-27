@@ -1,0 +1,32 @@
+{
+  "pluginTypeId": "roborock",
+  "displayName": "Roborock",
+  "description": "Control Roborock robot vacuums over your home network with the devices of your Roborock account, and see wet and dry vacuums and washing machines through its cloud.",
+  "version": "0.1.0",
+  "executable": "python-plugin",
+  "python": { "versions": [ "3.14", "3.15" ] },
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.15.0",
+  "permissions": [ "settings", "storage" ],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "Roborock",
+      "description": "Controls the devices of one Roborock account.",
+      "category": "Input",
+      "configurationSchema": [
+        { "name": "username", "label": "E-mail address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The address of your Roborock account.", "options": null },
+        { "name": "baseUrl", "label": "Server", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The server of Roborock that has your account. The setup finds it.", "options": null },
+        { "name": "userData", "label": "Sign-in", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": "What Roborock gave Reeve for the code from the e-mail. The setup fills it in.", "options": null }
+      ],
+      "discoveryMatchers": [
+        { "type": "dhcp", "criteria": { "hostnamePattern": "^roborock-" }, "prefill": {} }
+      ],
+      "requestedPermissions": [ "settings", "storage" ],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": true
+    },
+    "parts": { "blocks": [], "alertSubscribers": [] }
+  }
+}

@@ -1,0 +1,756 @@
+import logging
+from abc import abstractmethod
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, cast, override
+
+import reeve.devices
+from reeve import PluginError
+from reeve.devices import Value, enum, number
+from reeve.records import (
+    CanonicalDevice,
+    TypedDiscoveredDevice,
+)
+from roborock.data import (
+    RoborockDockTypeCode,
+    RoborockStateCode,
+    ZeoError,
+    ZeoProgram,
+    ZeoState,
+)
+from roborock.data.b01_q10.b01_q10_code_mappings import B01_Q10_DP, YXCleanType, YXDeviceState, YXFanLevel
+from roborock.data.v1.v1_code_mappings import CleanFluidStatus
+from roborock.data.v1.v1_containers import StatusField, StatusV2
+from roborock.devices.device import RoborockDevice
+from roborock.devices.traits.a01 import A01Api, DyadApi, ZeoApi
+from roborock.devices.traits.a01.device_feature import is_dryer
+from roborock.devices.traits.b01 import Q10PropertiesApi
+from roborock.devices.traits.v1 import PropertiesApi
+from roborock.exceptions import (
+    RoborockDeviceBusy,
+    RoborockException,
+    RoborockInvalidStatus,
+    RoborockUnsupportedFeature,
+)
+from roborock.roborock_message import RoborockDyadDataProtocol, RoborockZeoProtocol
+from roborock.roborock_typing import RoborockCommand
+
+type Reading = float | bool | str | datetime | None
+
+SILENT_TURNS = 4
+"""After how many turns of the plugin without an answer a device is offline. That is two minutes: around three in the
+morning many vacuums leave the network for one."""
+
+ACTIVITIES = {
+    RoborockStateCode.starting: "idle",
+    RoborockStateCode.attaching_the_mop: "docked",
+    RoborockStateCode.charger_disconnected: "idle",
+    RoborockStateCode.idle: "idle",
+    RoborockStateCode.remote_control_active: "cleaning",
+    RoborockStateCode.cleaning: "cleaning",
+    RoborockStateCode.detaching_the_mop: "docked",
+    RoborockStateCode.returning_home: "returning",
+    RoborockStateCode.manual_mode: "cleaning",
+    RoborockStateCode.charging: "docked",
+    RoborockStateCode.charging_problem: "error",
+    RoborockStateCode.paused: "paused",
+    RoborockStateCode.spot_cleaning: "cleaning",
+    RoborockStateCode.error: "error",
+    RoborockStateCode.shutting_down: "idle",
+    RoborockStateCode.updating: "docked",
+    RoborockStateCode.docking: "returning",
+    RoborockStateCode.going_to_target: "cleaning",
+    RoborockStateCode.zoned_cleaning: "cleaning",
+    RoborockStateCode.segment_cleaning: "cleaning",
+    RoborockStateCode.emptying_the_bin: "docked",
+    RoborockStateCode.washing_the_mop: "docked",
+    RoborockStateCode.washing_the_mop_2: "docked",
+    RoborockStateCode.going_to_wash_the_mop: "returning",
+    RoborockStateCode.charging_complete: "docked",
+    RoborockStateCode.device_offline: "error",
+}
+Q10_ACTIVITIES = {
+    YXDeviceState.SLEEPING: "idle",
+    YXDeviceState.IDLE: "idle",
+    YXDeviceState.CLEANING: "cleaning",
+    YXDeviceState.RETURNING_HOME: "returning",
+    YXDeviceState.REMOTE_CONTROL_ACTIVE: "cleaning",
+    YXDeviceState.CHARGING: "docked",
+    YXDeviceState.PAUSED: "paused",
+    YXDeviceState.ERROR: "error",
+    YXDeviceState.UPDATING: "docked",
+    YXDeviceState.EMPTYING_THE_BIN: "docked",
+    YXDeviceState.MAPPING: "cleaning",
+    YXDeviceState.RELOCATING: "cleaning",
+    YXDeviceState.SWEEPING: "cleaning",
+    YXDeviceState.MOPPING: "cleaning",
+    YXDeviceState.SWEEP_AND_MOP: "cleaning",
+    YXDeviceState.TRANSITIONING: "cleaning",
+    YXDeviceState.WAITING_TO_CHARGE: "docked",
+}
+COMMANDS = {
+    "pause": RoborockCommand.APP_PAUSE,
+    "stop": RoborockCommand.APP_STOP,
+    "return_to_base": RoborockCommand.APP_CHARGE,
+    "locate": RoborockCommand.FIND_ME,
+}
+RESUMING = {
+    1: RoborockCommand.APP_START,
+    2: RoborockCommand.RESUME_ZONED_CLEAN,
+    3: RoborockCommand.RESUME_SEGMENT_CLEAN,
+}
+"""What goes on with the cleaning that `in_cleaning` of the status names."""
+
+WASHER_RESTS = {"null", "standby", "under_delay_start", "done", "updating", "cloth_ready", "waiting_for_drying"}
+
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Property[T]:
+    """A value for which no device of Reeve has a member. One with `write` takes the words that `options` gives."""
+
+    key: str
+    name: str
+    read: Callable[[T], Reading]
+    kind: str = "Number"
+    unit: str | None = None
+    exists: Callable[[T], bool] = lambda _: True
+    options: Callable[[T], Sequence[str]] | None = None
+    write: Callable[[T, str], Awaitable[object]] | None = None
+
+    def record(self, api: T) -> dict[str, Any]:
+        options = None if self.options is None else list(self.options(api))
+        return {
+            "key": self.key,
+            "displayName": self.name,
+            "valueType": self.kind,
+            "unit": self.unit,
+            "allowedValues": options,
+        }
+
+
+def _setting[T](
+    key: str,
+    name: str,
+    read: Callable[[T], str | None],
+    options: Callable[[T], Sequence[str]],
+    write: Callable[[T, str], Awaitable[object]],
+) -> Property[T]:
+    return Property(key, name, read, "Enum", exists=lambda api: bool(options(api)), options=options, write=write)
+
+
+def _dock[T](key: str, name: str, field: StatusField, read: Callable[[PropertiesApi], Reading], kind: str = "Boolean"):
+    return Property[PropertiesApi](
+        key, name, read, kind, exists=lambda api: api.device_features.is_field_supported(StatusV2, field)
+    )
+
+
+def _has_mop(api: PropertiesApi) -> bool:
+    return api.device_features.is_support_water_mode
+
+
+def _hours(seconds: int | None) -> float | None:
+    return None if seconds is None else round(seconds / 3600, 1)
+
+
+def _minutes(seconds: int | None) -> float | None:
+    return None if seconds is None else round(seconds / 60, 1)
+
+
+def _is_set(value: int | None) -> bool | None:
+    return None if value is None else bool(value)
+
+
+def _code(mapping: Mapping[int, str], name: str) -> int:
+    return next(code for code, known in mapping.items() if known == name)
+
+
+def _dock_error(api: PropertiesApi) -> str | None:
+    error = api.status.dock_error_status
+    return None if error is None or api.status.dock_type == RoborockDockTypeCode.o0_dock else error.name
+
+
+def _fluid_is_empty(api: PropertiesApi) -> bool | None:
+    fluid = api.status.clean_fluid_status
+    return None if fluid is None else fluid == CleanFluidStatus.empty_not_installed
+
+
+VACUUM: list[Property[PropertiesApi]] = [
+    _setting(
+        "cleaningMode",
+        "Cleaning mode",
+        lambda api: api.status.current_cleaning_mode_name,
+        lambda api: api.status.cleaning_mode_options,
+        lambda api, value: api.status.set_cleaning_mode(value),
+    ),
+    _setting(
+        "mopIntensity",
+        "Mop intensity",
+        lambda api: api.status.water_mode_name,
+        lambda api: list(api.status.water_mode_mapping.values()) if _has_mop(api) else [],
+        lambda api, value: api.command.send(
+            RoborockCommand.SET_WATER_BOX_CUSTOM_MODE, [_code(api.status.water_mode_mapping, value)]
+        ),
+    ),
+    _setting(
+        "mopRoute",
+        "Mop route",
+        lambda api: api.status.mop_route_name,
+        lambda api: list(api.status.mop_route_mapping.values()),
+        lambda api, value: api.command.send(RoborockCommand.SET_MOP_MODE, [_code(api.status.mop_route_mapping, value)]),
+    ),
+    Property("status", "Status", lambda api: api.status.state_name, "String"),
+    Property("error", "Error", lambda api: api.status.error_code_name, "String"),
+    _dock("dockError", "Dock error", StatusField.DOCK_ERROR_STATUS, _dock_error, "String"),
+    Property("cleaningTime", "Cleaning time", lambda api: _minutes(api.status.clean_time), unit="min"),
+    Property("cleaningArea", "Cleaning area", lambda api: api.status.square_meter_clean_area, unit="m²"),
+    Property(
+        "cleaningProgress",
+        "Cleaning progress",
+        lambda api: api.status.clean_percent,
+        unit="%",
+        exists=lambda api: api.device_features.is_support_clean_estimate,
+    ),
+    Property("mainBrushLeft", "Main brush left", lambda api: _hours(api.consumables.main_brush_time_left), unit="h"),
+    Property("sideBrushLeft", "Side brush left", lambda api: _hours(api.consumables.side_brush_time_left), unit="h"),
+    Property("filterLeft", "Filter left", lambda api: _hours(api.consumables.filter_time_left), unit="h"),
+    Property("sensorsLeft", "Sensors left", lambda api: _hours(api.consumables.sensor_time_left), unit="h"),
+    Property(
+        "dockStrainerLeft",
+        "Dock strainer left",
+        lambda api: api.consumables.strainer_time_left,
+        unit="h",
+        exists=lambda api: api.wash_towel_mode is not None,
+    ),
+    Property(
+        "dockBrushLeft",
+        "Dock maintenance brush left",
+        lambda api: api.consumables.cleaning_brush_time_left,
+        unit="h",
+        exists=lambda api: api.device_features.dock_features.is_cleaning_brush_supported,
+    ),
+    Property(
+        "mopAttached",
+        "Mop attached",
+        lambda api: _is_set(api.status.water_box_carriage_status),
+        "Boolean",
+        exists=_has_mop,
+    ),
+    Property(
+        "waterTankAttached",
+        "Water tank attached",
+        lambda api: _is_set(api.status.water_box_status),
+        "Boolean",
+        exists=_has_mop,
+    ),
+    Property(
+        "waterShortage",
+        "Water shortage",
+        lambda api: _is_set(api.status.water_shortage_status),
+        "Boolean",
+        exists=_has_mop,
+    ),
+    _dock(
+        "dirtyWaterTankFull",
+        "Dirty water tank full",
+        StatusField.DIRTY_WATER_BOX_STATUS,
+        lambda api: _is_set(api.status.dirty_water_box_status),
+    ),
+    _dock(
+        "cleanWaterTankEmpty",
+        "Clean water tank empty",
+        StatusField.CLEAR_WATER_BOX_STATUS,
+        lambda api: _is_set(api.status.clear_water_box_status),
+    ),
+    _dock("cleaningFluidEmpty", "Cleaning fluid empty", StatusField.CLEAN_FLUID_STATUS, _fluid_is_empty),
+    Property(
+        "mopDryingLeft",
+        "Mop drying left",
+        lambda api: _hours(api.status.rdt),
+        unit="h",
+        exists=lambda api: api.device_features.is_supported_drying,
+    ),
+    Property("totalCleaningTime", "Total cleaning time", lambda api: _hours(api.clean_summary.clean_time), unit="h"),
+    Property(
+        "totalCleaningArea", "Total cleaning area", lambda api: api.clean_summary.square_meter_clean_area, unit="m²"
+    ),
+    Property("totalCleaningCount", "Total cleaning count", lambda api: api.clean_summary.clean_count),
+    Property(
+        "lastCleaningStart",
+        "Last cleaning start",
+        lambda api: record.begin_datetime if (record := api.clean_summary.last_clean_record) else None,
+        "String",
+    ),
+    Property(
+        "lastCleaningEnd",
+        "Last cleaning end",
+        lambda api: record.end_datetime if (record := api.clean_summary.last_clean_record) else None,
+        "String",
+    ),
+]
+
+Q10: list[Property[Q10PropertiesApi]] = [
+    _setting(
+        "cleaningMode",
+        "Cleaning mode",
+        lambda api: None if api.status.clean_mode == YXCleanType.UNKNOWN else api.status.clean_mode,
+        lambda _: [mode for mode in YXCleanType if mode != YXCleanType.UNKNOWN],
+        lambda api, value: api.vacuum.set_clean_mode(YXCleanType(value)),
+    ),
+    Property("status", "Status", lambda api: api.status.status, "String"),
+    Property("fault", "Fault or notice", lambda api: api.status.fault_name, "String"),
+    Property("cleaningTime", "Cleaning time", lambda api: _minutes(api.status.clean_time), unit="min"),
+    Property("cleaningArea", "Cleaning area", lambda api: api.status.clean_area, unit="m²"),
+    Property("cleaningProgress", "Cleaning progress", lambda api: api.status.cleaning_progress, unit="%"),
+    Property("mainBrushUsed", "Main brush used", lambda api: api.consumable.main_brush_life, unit="h"),
+    Property("sideBrushUsed", "Side brush used", lambda api: api.consumable.side_brush_life, unit="h"),
+    Property("filterUsed", "Filter used", lambda api: api.consumable.filter_life, unit="h"),
+    Property("sensorsUsed", "Sensors used", lambda api: api.consumable.sensor_life, unit="h"),
+    Property(
+        "totalCleaningTime",
+        "Total cleaning time",
+        lambda api: None if (minutes := api.status.total_clean_time) is None else round(minutes / 60, 1),
+        unit="h",
+    ),
+    Property("totalCleaningArea", "Total cleaning area", lambda api: api.status.total_clean_area, unit="m²"),
+    Property("totalCleaningCount", "Total cleaning count", lambda api: api.status.total_clean_count),
+]
+
+type Reported = tuple[RoborockDyadDataProtocol | RoborockZeoProtocol, Property[A01Api[Any]]]
+
+
+def _reported(
+    protocol: RoborockDyadDataProtocol | RoborockZeoProtocol,
+    key: str,
+    name: str,
+    kind: str = "Number",
+    unit: str | None = None,
+    convert: Callable[[Any], Reading] = lambda value: value,
+) -> Reported:
+    return protocol, Property(key, name, lambda api: convert(api.values.get(protocol)), kind, unit)
+
+
+DYAD = [
+    _reported(RoborockDyadDataProtocol.STATUS, "status", "Status", "String"),
+    _reported(RoborockDyadDataProtocol.ERROR, "error", "Error", "String"),
+    _reported(RoborockDyadDataProtocol.MESH_LEFT, "filterLeft", "Filter left", unit="h", convert=_hours),
+    _reported(RoborockDyadDataProtocol.BRUSH_LEFT, "rollerLeft", "Roller left", unit="h", convert=_hours),
+    _reported(RoborockDyadDataProtocol.TOTAL_RUN_TIME, "totalCleaningTime", "Total cleaning time", unit="min"),
+]
+ZEO = [
+    _reported(RoborockZeoProtocol.MODE, "mode", "Operating mode", "String"),
+    _reported(RoborockZeoProtocol.TEMP, "temperature", "Water temperature", "String"),
+    _reported(RoborockZeoProtocol.RINSE_TIMES, "rinses", "Rinses", "String"),
+    _reported(RoborockZeoProtocol.SPIN_LEVEL, "spinLevel", "Spin level", "String"),
+    _reported(RoborockZeoProtocol.DRYING_MODE, "dryingMode", "Drying mode", "String"),
+    _reported(RoborockZeoProtocol.DETERGENT_TYPE, "detergent", "Detergent", "String"),
+    _reported(RoborockZeoProtocol.SOFTENER_TYPE, "softener", "Softener", "String"),
+    _reported(RoborockZeoProtocol.COUNTDOWN, "startsIn", "Starts in", unit="min"),
+    _reported(RoborockZeoProtocol.DETERGENT_EMPTY, "detergentEmpty", "Detergent empty", "Boolean"),
+    _reported(RoborockZeoProtocol.SOFTENER_EMPTY, "softenerEmpty", "Softener empty", "Boolean"),
+    _reported(RoborockZeoProtocol.TIMES_AFTER_CLEAN, "washesSinceCleaning", "Washes since the last cleaning"),
+]
+ZEO_MEMBERS = [
+    RoborockZeoProtocol.STATE,
+    RoborockZeoProtocol.PROGRAM,
+    RoborockZeoProtocol.WASHING_LEFT,
+    RoborockZeoProtocol.ERROR,
+]
+
+
+class Unit[T](reeve.devices.Device):
+    """A device of the account, which is ready when this is made: what it can do is known then."""
+
+    def __init__(self, device: RoborockDevice, api: T, properties: Sequence[Property[T]]) -> None:
+        super().__init__(device.duid, device.name)
+        self.device = device
+        self.api = api
+        self.properties = [entry for entry in properties if entry.exists(api)]
+        self._waited: float = 0
+        self._silent: float = SILENT_TURNS
+        self.hurry()
+
+    @property
+    def turns(self) -> int:
+        """How many turns of the plugin lie between two readings. The cloud is asked every second time."""
+        return 2
+
+    @property
+    def is_online(self) -> bool:
+        return self._silent < SILENT_TURNS
+
+    def hurry(self) -> None:
+        """Has the next turn read the device in any case."""
+        self._waited = float("inf")
+
+    def heard(self) -> None:
+        self._silent = 0
+
+    async def refresh(self) -> None:
+        self._waited += 1
+        if self._waited < self.turns:
+            return
+        self._waited = 0
+        try:
+            await self.read()
+        except RoborockException as error:
+            self._silent += self.turns
+            _log.debug("%s did not answer: %s", self.name, type(error).__name__)
+        else:
+            self.heard()
+
+    @abstractmethod
+    async def read(self) -> None: ...
+
+    def follow(self, report: Callable[[], None]) -> None:
+        """Calls `report` when the device says something by itself."""
+
+    @abstractmethod
+    def members(self) -> dict[str, Any]:
+        """What the description has besides the properties."""
+
+    @abstractmethod
+    def values(self) -> dict[str, Any]:
+        """What the state has besides the properties."""
+
+    @override
+    def description(self) -> TypedDiscoveredDevice:
+        properties = [entry.record(self.api) | {"isControllable": entry.write is not None} for entry in self.properties]
+        return cast("TypedDiscoveredDevice", {**self.identity, **self.members(), "unmappedProperties": properties})
+
+    @override
+    def state(self) -> CanonicalDevice:
+        properties = [
+            entry.record(self.api) | {"writable": entry.write is not None, "currentValue": _text(entry.read(self.api))}
+            for entry in self.properties
+        ]
+        record = {**self.identity, "online": self.is_online, **self.values(), "unmappedProperties": properties}
+        return cast("CanonicalDevice", record)
+
+    @override
+    async def command(self, values: Mapping[str, Value]) -> None:
+        """Sets everything else before the verb, so that a start goes by the new settings."""
+        with _explaining(self.name):
+            for key in sorted(values, key=lambda key: key.endswith(".command")):
+                await self.set(key, values[key])
+        self.hurry()
+
+    @abstractmethod
+    async def set(self, key: str, value: Value) -> None: ...
+
+    async def write(self, values: Mapping[str, Any]) -> None:
+        """Sets properties for which Reeve has no member."""
+        with _explaining(self.name):
+            for key, value in values.items():
+                entry = next((entry for entry in self.properties if entry.key == key), None)
+                if entry is None or entry.write is None or entry.options is None:
+                    raise self.cannot_set(key)
+                if value not in (options := entry.options(self.api)):
+                    raise PluginError(f"{entry.name} of {self.name} is one of {', '.join(options)}.")
+                await entry.write(self.api, value)
+        self.hurry()
+
+
+class Vacuum(Unit[PropertiesApi]):
+    def __init__(self, device: RoborockDevice, api: PropertiesApi) -> None:
+        super().__init__(device, api, VACUUM)
+        self.rooms: dict[str, int] = {}
+        """The segment of each room on the map in use."""
+        self.selected: list[str] = []
+        self._has_new_selection = False
+        self._rooms_read_in: tuple[int | None, RoborockStateCode | None] | None = None
+        self._is_cloud_known = False
+
+    @property
+    @override
+    def turns(self) -> int:
+        return 1 if self.device.is_local_connected or self.api.status.in_cleaning else 2
+
+    @override
+    def follow(self, report: Callable[[], None]) -> None:
+        self.api.status.add_update_listener(report)
+        self.api.consumables.add_update_listener(report)
+
+    @override
+    async def read(self) -> None:
+        api = self.api
+        await api.status.refresh()
+        await api.consumables.refresh()
+        await api.clean_summary.refresh()
+        if (now := (api.status.current_map, api.status.state)) != self._rooms_read_in:
+            self._rooms_read_in = now
+            await self._read_rooms()
+        if not self.device.is_local_connected and not self._is_cloud_known:
+            _log.warning("%s cannot be reached in the home network, so the cloud is used.", self.name)
+        self._is_cloud_known = not self.device.is_local_connected
+
+    async def _read_rooms(self) -> None:
+        try:
+            await self.api.rooms.refresh()
+        except RoborockException as error:
+            _log.debug("%s does not tell its rooms: %s", self.name, type(error).__name__)
+            return
+        rooms = self.api.rooms.rooms or []
+        names = [room.name for room in rooms]
+        self.rooms = {
+            room.name if names.count(room.name) == 1 else f"{room.name} ({room.segment_id})": room.segment_id
+            for room in rooms
+        }
+        self.selected = [room for room in self.selected if room in self.rooms]
+
+    @property
+    def _speeds(self) -> dict[str, int]:
+        return {_label(mode): mode.code for mode in self.api.status.fan_speed_options}
+
+    @override
+    def members(self) -> dict[str, Any]:
+        members = _vacuum_members(list(self._speeds))
+        if self.rooms:
+            members["selectedAreas"] = {
+                "stateKey": "rooms",
+                "displayName": "Rooms",
+                "isControllable": True,
+                "allowedValues": list(self.rooms),
+                "options": [{"token": room, "sourceId": str(segment)} for room, segment in self.rooms.items()],
+            }
+        return members
+
+    @override
+    def values(self) -> dict[str, Any]:
+        status = self.api.status
+        speed = status.fan_speed_name
+        return {
+            "type": "Vacuum",
+            "activity": None if status.state is None else ACTIVITIES.get(status.state),
+            "fanSpeed": None if speed is None else _label(speed),
+            "batteryLevel": status.battery,
+            "selectedAreas": self.selected if self.rooms else None,
+        }
+
+    @override
+    async def set(self, key: str, value: Value) -> None:
+        match key, value:
+            case "vacuum.command", "start":
+                await self._start()
+            case "vacuum.command", str(verb) if verb in COMMANDS:
+                await self.api.command.send(COMMANDS[verb])
+            case "vacuum.fanSpeed", str(speed) if speed in self._speeds:
+                await self.api.command.send(RoborockCommand.SET_CUSTOM_MODE, [self._speeds[speed]])
+            case "vacuum.selectedAreas", list(rooms) if set(rooms) <= self.rooms.keys():
+                self._has_new_selection |= rooms != self.selected
+                self.selected = rooms
+            case _:
+                raise self.cannot_set(key)
+
+    async def _start(self) -> None:
+        """Goes on with a cleaning that was interrupted, unless other rooms were chosen since."""
+        status, send = self.api.status, self.api.command.send
+        if status.in_returning == 1 and not self._has_new_selection:
+            await send(RoborockCommand.APP_CHARGE)
+        elif status.in_cleaning in RESUMING and not self._has_new_selection:
+            await send(RESUMING[status.in_cleaning])
+        elif self.selected:
+            await send(RoborockCommand.APP_SEGMENT_CLEAN, [{"segments": [self.rooms[room] for room in self.selected]}])
+        else:
+            await send(RoborockCommand.APP_START)
+        self._has_new_selection = False
+
+
+class Q10Vacuum(Unit[Q10PropertiesApi]):
+    """A vacuum of the series Q10. It confirms nothing: what it is asked for comes as a message some time later."""
+
+    def __init__(self, device: RoborockDevice, api: Q10PropertiesApi) -> None:
+        super().__init__(device, api, Q10)
+        self.speeds = {_label(level): level for level in YXFanLevel if level != YXFanLevel.UNKNOWN}
+
+    @property
+    @override
+    def is_online(self) -> bool:
+        return super().is_online and self.api.status.status is not None
+
+    @override
+    def follow(self, report: Callable[[], None]) -> None:
+        self.api.status.add_update_listener(report)
+        self.api.consumable.add_update_listener(report)
+
+    @override
+    async def read(self) -> None:
+        await self.api.refresh()
+
+    @override
+    def members(self) -> dict[str, Any]:
+        return _vacuum_members(list(self.speeds))
+
+    @override
+    def values(self) -> dict[str, Any]:
+        status = self.api.status
+        level = status.fan_level
+        return {
+            "type": "Vacuum",
+            "activity": None if status.status is None else Q10_ACTIVITIES.get(status.status),
+            "fanSpeed": None if level in (None, YXFanLevel.UNKNOWN) else _label(level),
+            "batteryLevel": status.battery,
+        }
+
+    @override
+    async def set(self, key: str, value: Value) -> None:
+        vacuum = self.api.vacuum
+        match key, value:
+            case "vacuum.command", "start":
+                await vacuum.start_clean()
+            case "vacuum.command", "pause":
+                await vacuum.pause_clean()
+            case "vacuum.command", "stop":
+                await vacuum.stop_clean()
+            case "vacuum.command", "return_to_base":
+                await vacuum.return_to_dock()
+            case "vacuum.command", "locate":
+                await self.api.command.send(B01_Q10_DP.SEEK)
+            case "vacuum.fanSpeed", str(speed) if speed in self.speeds:
+                await vacuum.set_fan_level(self.speeds[speed])
+            case _:
+                raise self.cannot_set(key)
+
+
+class CloudUnit(Unit[A01Api[Any]]):
+    """A device that only reports: numbered values, not all of which each model knows.
+
+    The simulators of the library cannot show that such a device obeys, so it is not told anything.
+    """
+
+    def __init__(
+        self,
+        device: RoborockDevice,
+        api: DyadApi | ZeoApi,
+        members: Sequence[RoborockDyadDataProtocol | RoborockZeoProtocol],
+        reported: Sequence[Reported],
+    ) -> None:
+        known = device.product.supported_schema_ids
+        asked = [*members, *(protocol for protocol, _ in reported)]
+        self.protocols = [protocol for protocol in asked if not known or protocol in known]
+        super().__init__(device, api, [entry for protocol, entry in reported if protocol in self.protocols])
+
+    @override
+    def follow(self, report: Callable[[], None]) -> None:
+        def heard() -> None:
+            self.heard()
+            report()
+
+        self.api.add_update_listener(heard)
+
+    @override
+    async def read(self) -> None:
+        await cast("Any", self.api).query_values(self.protocols)
+
+    @override
+    async def set(self, key: str, value: Value) -> None:
+        raise self.cannot_set(key)
+
+
+class WetDryVacuum(CloudUnit):
+    def __init__(self, device: RoborockDevice, api: DyadApi) -> None:
+        super().__init__(device, api, [RoborockDyadDataProtocol.POWER], DYAD)
+
+    @override
+    def members(self) -> dict[str, Any]:
+        return {"deviceKind": "sensor", "batteryLevel": number("POWER", "Battery", unit="percent")}
+
+    @override
+    def values(self) -> dict[str, Any]:
+        return {"type": "Sensor", "batteryLevel": self.api.values.get(RoborockDyadDataProtocol.POWER)}
+
+
+class Washer(CloudUnit):
+    """A washing machine or a dryer."""
+
+    def __init__(self, device: RoborockDevice, api: ZeoApi) -> None:
+        self.kind = "laundry_dryer" if is_dryer(device.product.model) else "laundry_washer"
+        super().__init__(device, api, ZEO_MEMBERS, ZEO)
+
+    @override
+    def members(self) -> dict[str, Any]:
+        return {
+            "deviceKind": "appliance",
+            "deviceClass": enum("category", "Kind", [self.kind]),
+            "operationalState": enum("STATE", "State", ["stopped", "running", "error"]),
+            "mode": enum("PROGRAM", "Program", [program for program in ZeoProgram.as_dict() if program != "null"]),
+            "phase": {"stateKey": "STATE", "displayName": "Phase", "isControllable": False},
+            "remainingTime": number("WASHING_LEFT", "Time left", unit="second"),
+            "error": {"stateKey": "ERROR", "displayName": "Error", "isControllable": False},
+        }
+
+    @override
+    def values(self) -> dict[str, Any]:
+        read = self.api.values.get
+        state, error = read(RoborockZeoProtocol.STATE), read(RoborockZeoProtocol.ERROR)
+        left, program = read(RoborockZeoProtocol.WASHING_LEFT), read(RoborockZeoProtocol.PROGRAM)
+        has_error = error is not None and error != ZeoError.none.name
+        operation = None if state is None else "stopped" if state in WASHER_RESTS else "running"
+        return {
+            "type": "Appliance",
+            "deviceClass": self.kind,
+            "operationalState": "error" if has_error else operation,
+            "mode": None if program == ZeoProgram.null.name else program,
+            "phase": None if state == ZeoState.null.name else state,
+            "remainingTime": None if left is None else left * 60,
+            "error": error if has_error else None,
+        }
+
+
+def is_supported(device: RoborockDevice) -> bool:
+    apis = (device.v1_properties, device.b01_q10_properties, device.dyad, device.zeo)
+    return any(api is not None for api in apis)
+
+
+def unit_of(device: RoborockDevice) -> Unit[Any]:
+    """What a device that is ready and supported is in Reeve."""
+    if device.v1_properties is not None:
+        return Vacuum(device, device.v1_properties)
+    if device.b01_q10_properties is not None:
+        return Q10Vacuum(device, device.b01_q10_properties)
+    if device.dyad is not None:
+        return WetDryVacuum(device, device.dyad)
+    assert device.zeo is not None
+    return Washer(device, device.zeo)
+
+
+def _vacuum_members(speeds: Sequence[str]) -> dict[str, Any]:
+    return {
+        "deviceKind": "vacuum",
+        "activity": enum("state", "Activity", ["cleaning", "docked", "idle", "paused", "returning", "error"]),
+        "command": enum("command", "Command", ["start", *COMMANDS], controllable=True),
+        "fanSpeed": enum("fan_power", "Fan speed", speeds, controllable=True),
+        "batteryLevel": number("battery", "Battery", unit="percent"),
+    }
+
+
+def _label(word: str) -> str:
+    return word.replace("_", " ").capitalize()
+
+
+def _text(value: Reading) -> str | None:
+    match value:
+        case None:
+            return None
+        case bool():
+            return str(value).lower()
+        case datetime():
+            return value.isoformat()
+        case _:
+            return str(value)
+
+
+@contextmanager
+def _explaining(name: str) -> Generator[None]:
+    """Gives a command that the device does not take a text for people."""
+    try:
+        yield
+    except RoborockInvalidStatus, RoborockDeviceBusy:
+        raise PluginError(f"{name} cannot do that at the moment.") from None
+    except RoborockUnsupportedFeature:
+        raise PluginError(f"{name} does not support that.", "NOT_SUPPORTED") from None
+    except RoborockException:
+        raise PluginError(f"{name} did not take the command.") from None

@@ -1,0 +1,5 @@
+{
+  "integration": "roborock",
+  "commit": "ea9897aef30e4dba8ccfc4f93ad78e4a3d293d45",
+  "library": "python-roborock"
+}
