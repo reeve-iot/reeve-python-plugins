@@ -59,6 +59,9 @@ yet is under `## <plugin> Unreleased`.
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
   the version it has.
+- With `https://` and the check of the certificate off, the plugin remembers the certificate of the box at the setup, or
+  at the first connection of an instance that exists already, and signs in to no other device. A repair confirms a new
+  certificate.
 
 ## hue Unreleased
 
