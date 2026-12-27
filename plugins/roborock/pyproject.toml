@@ -40,6 +40,9 @@ files = [
 ]
 marks = ["lz4_block_decompress", "_infer_layout", "_parse_rooms"]
 
+[tool.leave-out.python-roborock.repeated]
+"roborock/mqtt/roborock_session.py" = "8abec75ece20b688a77a2c2573a8b1c80b9e0530923ed354f333c6818f6118e1"
+
 [tool.uv]
 package = false
 environments = ["sys_platform == 'linux'"]

@@ -1,8 +1,6 @@
 """The plugin with the real connections of the library: HTTP, MQTT and the port of a vacuum in the home network."""
 
 import asyncio
-import hashlib
-import inspect
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from datetime import timedelta
@@ -14,7 +12,6 @@ import reeve
 from reeve.testing import Instance
 from roborock.data import HomeDataRoom, UserData
 from roborock.exceptions import RoborockException
-from roborock.mqtt.roborock_session import RoborockMqttSession
 from roborock.protocol import create_mqtt_params
 from roborock.testing import DyadSimulator, Q10VacuumSimulator
 
@@ -568,7 +565,7 @@ class EgressTests(ConnectionTests):
         self.assertEqual((await self.health(instance))["status"], "Degraded")
         self.assertEqual((other.home_requests, other.broker.sign_ins), (0, 0))
 
-    def test_the_library_opens_its_connection_to_the_broker_as_before(self) -> None:
-        """`ReeveMqttSession` repeats this method with the proxy. Compare the two before the new hash is entered."""
-        source = inspect.getsource(RoborockMqttSession._mqtt_client)  # pyright: ignore[reportPrivateUsage]
-        self.assertEqual(hashlib.sha256(source.encode()).hexdigest()[:16], "9e50bff2d9594ddc")
+    async def test_a_test_reaches_only_this_computer(self) -> None:
+        for host, port in (("example.org", 443), ("192.0.2.1", 443)):
+            with self.subTest(host=host), self.assertRaisesRegex(OSError, "only this computer"):
+                await asyncio.open_connection(host, port)

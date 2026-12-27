@@ -80,8 +80,8 @@ class ReeveConnector(ProxyConnector):
 class ReeveMqttSession(RoborockMqttSession):
     """The session of the library with its broker behind the proxy.
 
-    The library has no setting for a proxy. `_mqtt_client` is its method with one, and a test fails when the library
-    changes it.
+    The library has no setting for a proxy. `_mqtt_client` is its method with one, and the build fails when the library
+    changes the file, see `repeated` in `pyproject.toml`.
     """
 
     def __init__(self, host: Host, params: MqttParams) -> None:
