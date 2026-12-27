@@ -482,6 +482,10 @@ class CertificateTests(MainTests):
         self.assertEqual(stored, configuration | {"certificate": CERTIFICATE.fingerprint})
         [saved] = self.reeve.asked("settings.config.save")
         self.assertEqual((saved["instanceId"], saved["sensitiveFieldNames"]), (ID, ["clientKey"]))
+        await instance.stop()
+        await self.reeve.create(**stored).start()
+        await self.reeve.advance(60)
+        self.assertEqual(len(self.reeve.asked("settings.config.save")), 1)
 
         await self.replace_by(self.other)
         self.assertEqual(self.other.given, [])
@@ -513,12 +517,14 @@ class CertificateTests(MainTests):
         self.reeve.answer("settings.config.save", HostError("The settings are away.", "INTERNAL"))
         await self.tv.switch_on()
         await self.start(self.key, None)
+        await self.reeve.advance(60)
         self.assertTrue(self.reeve.online[DEVICE_ID])
+        self.assertEqual(len([line for line in self.log.lines if "could not be saved" in line]), 1)
 
-        self.keep(stored)
+        stored = self.keep(stored)
         await self.reeve.advance(60)
 
-        self.assertEqual(len(self.reeve.asked("settings.config.save")), 2)
+        self.assertEqual(stored["certificate"], CERTIFICATE.fingerprint)
         await self.replace_by(self.other)
         self.assertEqual(self.other.given, [])
 

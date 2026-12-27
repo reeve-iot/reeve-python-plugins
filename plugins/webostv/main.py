@@ -52,6 +52,8 @@ class WebOsTv(PollingPlugin):
     """Why the TV does not let the plugin in, although it is on."""
     away: str | None = None
     """Why there is no connection. That is the normal state of a TV most of the day and no trouble."""
+    is_unsaved: bool = False
+    """Whether the certificate could not be saved, which is logged once."""
     issue: str | None = ""
     """The problem that was reported last. It is empty at first, so that one of an earlier run is taken back."""
 
@@ -131,7 +133,9 @@ class WebOsTv(PollingPlugin):
             else:
                 await _save(self.host, instance_id, configuration | {"certificate": self.client.certificate})
         except reeve.HostError as error:
-            _log.warning("The certificate of the TV could not be saved: %s", error.message)
+            if not self.is_unsaved:
+                _log.warning("The certificate of the TV could not be saved: %s", error.message)
+            self.is_unsaved = True
         if self.saved_certificate not in (None, self.client.certificate):
             self.client.certificate = self.saved_certificate
             await self.client.disconnect()

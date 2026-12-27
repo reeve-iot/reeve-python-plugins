@@ -9,7 +9,7 @@ import asyncio
 import hashlib
 import logging
 from contextlib import suppress
-from typing import override
+from typing import Self, cast, override
 
 import aiohttp
 from aiohttp import ClientWebSocketResponse, Fingerprint
@@ -27,6 +27,27 @@ logging.getLogger("aiowebostv").setLevel(logging.INFO)
 
 class Unencrypted(WebOsTvPairError):
     """The TV has no encryption, and nobody allowed to go without."""
+
+
+class NoButtons:
+    """Stands for a connection on which nothing is said until it is closed."""
+
+    def __init__(self) -> None:
+        self._end = asyncio.Event()
+
+    @property
+    def closed(self) -> bool:
+        return self._end.is_set()
+
+    async def close(self) -> None:
+        self._end.set()
+
+    def __aiter__(self) -> Self:
+        return self
+
+    async def __anext__(self) -> None:
+        await self._end.wait()
+        raise StopAsyncIteration
 
 
 class Client(WebOsClient):
@@ -54,6 +75,11 @@ class Client(WebOsClient):
         tls = socket.get_extra_info("ssl_object")
         self.seen = None if tls is None else hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
         return socket
+
+    @override
+    async def _create_input_ws(self) -> ClientWebSocketResponse:
+        """The library wants a second connection for the buttons of the remote control, of which the plugin has none."""
+        return cast("ClientWebSocketResponse", NoButtons())
 
     async def _encrypted(self) -> ClientWebSocketResponse:
         try:

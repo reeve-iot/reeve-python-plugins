@@ -221,13 +221,7 @@ class Tv:
                 pass
 
     async def _pointer(self, request: web.Request) -> web.WebSocketResponse:
-        socket = web.WebSocketResponse()
-        await socket.prepare(request)
-        self.sockets[socket] = {}
-        async for _ in socket:
-            pass
-        self.sockets.pop(socket, None)
-        return socket
+        raise AssertionError("The plugin presses no buttons")
 
 
 class Network(asyncio.DatagramProtocol):
