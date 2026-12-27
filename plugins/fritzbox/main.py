@@ -41,6 +41,8 @@ class FritzBox(PollingPlugin):
     is_stranger: bool | None = None
     """Whether the device at the address has another certificate than the box."""
     saved_certificate: str | None = None
+    is_unsaved: bool = False
+    """Whether the certificate could not be saved, which is logged once."""
 
     async def connect(self) -> None:
         self._presses: dict[str | None, int | None] = {}
@@ -87,7 +89,9 @@ class FritzBox(PollingPlugin):
                 await _save(self.host, instance_id, saved | {"certificate": self.box.certificate})
                 return False
         except reeve.HostError as error:
-            _log.warning("The certificate of the FRITZ!Box could not be saved: %s", error.message)
+            if not self.is_unsaved:
+                _log.warning("The certificate of the FRITZ!Box could not be saved: %s", error.message)
+            self.is_unsaved = True
             return False
         self.saved_certificate = stored
         if stored == self.box.certificate:
