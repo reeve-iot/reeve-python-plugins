@@ -11,7 +11,7 @@ import re
 import socket
 import ssl
 from collections.abc import Generator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, NamedTuple
 
 SECONDS = 15
@@ -112,16 +112,20 @@ def _reached(host: str, port: int) -> socket.socket:
     """Gives no address of a name much time before all were tried, as one of them can be silent."""
     for seconds in (FIRST_SECONDS, SECONDS):
         for family, kind, protocol, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
-            connection = socket.socket(family, kind, protocol)
-            connection.settimeout(seconds)
-            try:
-                connection.connect(address)
-            except OSError:
-                connection.close()
-            else:
-                connection.settimeout(SECONDS)
-                return connection
+            with suppress(OSError):
+                return _reached_at(socket.socket(family, kind, protocol), address, seconds)
     raise TimeoutError
+
+
+def _reached_at(connection: socket.socket, address: Any, seconds: float) -> socket.socket:
+    try:
+        connection.settimeout(seconds)
+        connection.connect(address)
+        connection.settimeout(SECONDS)
+    except OSError:
+        connection.close()
+        raise
+    return connection
 
 
 def _fingerprint(connection: ssl.SSLSocket) -> str:
