@@ -118,3 +118,19 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+half-rs, in src/serialize/writer/half.rs
+Licence: Apache-2.0 OR MIT
+Source: https://github.com/VoidStarKat/half-rs
+
+Copyright half-rs Contributors (2016-2026)
+
+--------------------------------------------------------------------------------
+
+uuid, in src/serialize/writer/uuid.rs
+Licence: Apache-2.0 OR MIT
+Source: https://github.com/uuid-rs/uuid
+
+Copyright The Rust Project Developers (2013-2014), The Uuid Project Developers (2018)

@@ -151,3 +151,19 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+
+half-rs, in src/serialize/writer/half.rs
+Licence: Apache-2.0 OR MIT
+Source: https://github.com/VoidStarKat/half-rs
+
+Copyright half-rs Contributors (2016-2026)
+
+--------------------------------------------------------------------------------
+
+uuid, in src/serialize/writer/uuid.rs
+Licence: Apache-2.0 OR MIT
+Source: https://github.com/uuid-rs/uuid
+
+Copyright The Rust Project Developers (2013-2014), The Uuid Project Developers (2018)
