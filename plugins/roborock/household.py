@@ -235,7 +235,8 @@ class Household(DeviceManager):
             case "B01", _ if "sc" in model:
                 return self._q7(info, product, mqtt)
             case _:
-                self.unsupported.append((info.name, product.model))
+                if (info.name, product.model) not in self.unsupported:
+                    self.unsupported.append((info.name, product.model))
                 raise UnsupportedDeviceError(product.model)
 
     def _vacuum(

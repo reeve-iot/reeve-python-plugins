@@ -57,8 +57,8 @@ rooms that the list lacks, which are those of a shared vacuum, count too. A star
 came may ask once more. When Reeve cannot store the time of a question, the plugin goes on with what it knows.
 
 When the questions of a day are used up, the plugin goes on with the devices it knows, and the health of the instance
-says that new ones and names of rooms can be missing. It asks for them by itself as soon as it may, for which it
-connects to all devices again.
+says that new ones and names of rooms can be missing. It asks for them by itself as soon as it may, while the devices
+work on.
 
 After you add a device in the app, restart the instance 40 minutes or more after its last start. With the known list the
 plugin also starts while the cloud is away.

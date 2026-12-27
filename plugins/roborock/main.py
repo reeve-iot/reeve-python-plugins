@@ -24,7 +24,7 @@ from reeve.records import (
 )
 
 from connection import ASKED_ALL_DAY, GOES_ON, SERVERS, Account, SignIn, Store, ask_for_code, cloud_session, sign_in
-from devices import Unit, unit_of
+from devices import Unit, Vacuum, unit_of
 from household import Appliance
 
 ACCOUNT, CODE, SEND = "account", "code", "send"
@@ -119,6 +119,20 @@ class Roborock(PollingPlugin):
         if not self.refusal:
             self.refusal = None
             await self.host.issue_clear({"code": SIGN_IN_REFUSED})
+        await self._tell_new()
+
+    async def _catch_up(self) -> None:
+        """Asks for what had to wait because of the limit of a day, while the devices work on."""
+        places = set(self.store.unnamed)
+        self.store.unnamed.clear()
+        for unit in self.units:
+            if isinstance(unit, Vacuum):
+                unit.name_rooms(places)
+        if self.store.is_list_old:
+            await self.account.catch_up(self.session)
+            await self._tell_new()
+
+    async def _tell_new(self) -> None:
         for name, model in self.account.unsupported:
             _log.warning("%s is a %s, which the plugin does not support.", name, model)
         for device in self._waiting:
@@ -166,19 +180,17 @@ class Roborock(PollingPlugin):
                 await self._load()
             if self.account.devices is None:
                 await self._join()
-            elif self.store.has_skipped and self.store.has_requests_left:
-                await self._drop()
-                await self._join()
+            elif self.store.is_behind and self.store.has_requests_left:
+                await self._catch_up()
         try:
             async with asyncio.timeout_at(self._starts_until):
                 await asyncio.gather(*(unit.refresh() for unit in self.units))
         except TimeoutError:
             _log.warning("Not all devices answered during the start.")
         self._starts_until = None
-        if self.store.has_skipped != self.is_behind:
-            self.is_behind = self.store.has_skipped
-            if self.is_behind:
-                _log.warning("%s %s", ASKED_ALL_DAY, GOES_ON)
+        if self.store.is_behind and not self.is_behind:
+            _log.warning("%s %s", ASKED_ALL_DAY, GOES_ON)
+        self.is_behind = self.store.is_behind
         self.devices = [unit for unit in self.units if not unit.is_odd]
         if self.account.is_accepted_again() and self.refusal:
             self.refusal = None

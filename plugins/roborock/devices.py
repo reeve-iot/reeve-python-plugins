@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from abc import abstractmethod
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -64,6 +64,7 @@ from roborock.exceptions import (
 from roborock.roborock_message import RoborockB01Props, RoborockDyadDataProtocol, RoborockZeoProtocol
 from roborock.roborock_typing import RoborockB01Q7Methods, RoborockCommand
 
+from connection import HOME
 from household import Appliance, Unconfirmed, confirm
 
 type Reading = float | bool | str | datetime | None
@@ -680,6 +681,17 @@ class Vacuum(Unit[PropertiesApi]):
         if not self.device.is_local_connected and not self._is_cloud_known:
             _log.warning("%s cannot be reached in the home network, so the cloud is used.", self.name)
         self._is_cloud_known = not self.device.is_local_connected
+
+    def name_rooms(self, places: Collection[str]) -> None:
+        """Has the next reading ask again for the names of rooms when they are missing for the place of the vacuum.
+
+        The library asks once for each room and does not do it again.
+        """
+        rooms = self.api.rooms
+        if (rooms._shared_device_uid or HOME) in places:  # pyright: ignore[reportPrivateUsage]
+            rooms._discovered_iot_ids.clear()  # pyright: ignore[reportPrivateUsage]
+            self._rooms_read_in = None
+            self.hurry()
 
     async def _read_rooms(self) -> None:
         try:

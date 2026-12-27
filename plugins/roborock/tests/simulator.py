@@ -173,7 +173,10 @@ class Cloud:
         self.send_code_answer = 200
         self.login_answer = 200
         self.room_requests = 0
+        self.shared_requests = 0
         self.nameless: set[int] = set()
+        self.shared: set[str] = set()
+        """The devices of other accounts."""
         """The segments whose rooms have no name in the account."""
         self._runner: web.AppRunner | None = None
         self._is_closing = asyncio.Event()
@@ -188,6 +191,7 @@ class Cloud:
         app.router.add_get("/api/v1/getHomeDetail", self._home_id)
         app.router.add_get(f"/v3/user/homes/{HOME}", self._home)
         app.router.add_get(f"/user/homes/{HOME}/rooms", self._rooms)
+        app.router.add_get("/user/deviceshare/query/{device}/rooms", self._shared_rooms)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         site = web.TCPSite(self._runner, "127.0.0.1", 0)
@@ -242,9 +246,10 @@ class Cloud:
 
     def home(self) -> dict[str, Any]:
         products = {robot.product.id: robot.product for robot in self.robots.values()}
+        received = [robot.device_info for duid, robot in self.robots.items() if duid in self.shared]
         rooms = [HomeDataRoom(int(room), name) for key, (room, name) in ROOMS.items() if key not in self.nameless]
-        devices = [robot.device_info for robot in self.robots.values()]
-        home = HomeData(HOME, "Home", list(products.values()), devices, rooms=rooms).as_dict()
+        devices = [robot.device_info for duid, robot in self.robots.items() if duid not in self.shared]
+        home = HomeData(HOME, "Home", list(products.values()), devices, received, rooms=rooms).as_dict()
         if self.has_odd_device:
             home["devices"].append({"duid": "odd"})
         return home
@@ -302,6 +307,10 @@ class Cloud:
 
     async def _rooms(self, request: web.Request) -> web.Response:
         self.room_requests += 1
+        return web.json_response({"success": True, "result": self.home()["rooms"]})
+
+    async def _shared_rooms(self, request: web.Request) -> web.Response:
+        self.shared_requests += 1
         return web.json_response({"success": True, "result": self.home()["rooms"]})
 
     @contextmanager
