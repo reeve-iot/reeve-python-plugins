@@ -364,6 +364,7 @@ class Q7(RoborockDeviceSimulator):
         super().__init__("q7", info, product, has_local_channel=False)
         self.values: dict[str, Any] = {
             "status": 5,
+            "fault": 0,
             "quantity": 100,
             "wind": 2,
             "water": 2,
@@ -379,24 +380,32 @@ class Q7(RoborockDeviceSimulator):
         self.commands: list[tuple[str, Any]] = []
         self.code = 0
         """What the answers say of the success. Anything but zero is a failure."""
+        self.result: Any = "ok"
+        self.unknown: set[str] = set()
+        """Values for which the device refuses the whole question."""
+        self.noise: bytes | None = None
+        """What it sends before each answer."""
 
     async def _handle_publish(self, message: RoborockMessage, channel: FakeChannel) -> None:
         assert (message.version, message.protocol) == (b"B01", RoborockMessageProtocol.RPC_REQUEST)
         assert message.payload is not None
         request = json.loads(unpad(message.payload, 16))["dps"]["10000"]
         method, params = request["method"], request["params"]
-        data: Any = {"result": "ok"}
+        data: Any = {"result": self.result}
+        code = self.code
         if method == "prop.get":
             data = {key: self.values[key] for key in params["property"] if key in self.values}
+            code = 1 if self.unknown.intersection(params["property"]) else code
         else:
             self.commands.append((method, params))
             if self.code == 0:
                 self._obey(method, params)
-        answer = {"msgId": request["msgId"], "code": self.code, "method": method, "data": data}
+        answer = {"msgId": request["msgId"], "code": code, "method": method, "data": data}
         payload = json.dumps({"t": 1765660648, "dps": {"10001": json.dumps(answer)}}).encode()
-        channel.notify_subscribers(
-            RoborockMessage(RoborockMessageProtocol.RPC_RESPONSE, payload=payload, version=b"B01")
-        )
+        for content in (self.noise, payload):
+            if content is not None:
+                protocol = RoborockMessageProtocol.RPC_RESPONSE
+                channel.notify_subscribers(RoborockMessage(protocol, payload=content, version=b"B01"))
 
     def _obey(self, method: str, params: Any) -> None:
         match method:

@@ -12,14 +12,14 @@ import asyncio
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from typing import override
+from typing import Any, override
 from weakref import WeakSet
 
 from roborock.data import HomeData, HomeDataDevice, HomeDataProduct, RoborockCategory, UserData
 from roborock.devices.cache import Cache, DeviceCache
 from roborock.devices.device import RoborockDevice
 from roborock.devices.device_manager import DeviceManager, UnsupportedDeviceError
-from roborock.devices.rpc.b01_q7_channel import create_b01_q7_channel
+from roborock.devices.rpc.b01_q7_channel import DecodedB01Response, Q7RpcChannel, create_b01_q7_channel
 from roborock.devices.rpc.b01_q10_channel import create_b01_q10_channel
 from roborock.devices.rpc.v1_channel import V1Channel
 from roborock.devices.traits import Trait, a01, b01, v1
@@ -32,11 +32,14 @@ from roborock.mqtt.health_manager import HealthManager
 from roborock.mqtt.roborock_session import RoborockMqttSession
 from roborock.mqtt.session import MqttParams, MqttQos, MqttSession, MqttSessionException, MqttSessionUnauthorized
 from roborock.protocol import create_mqtt_params
+from roborock.protocols.b01_q7_protocol import CommandType
 from roborock.protocols.v1_protocol import create_security_data
 from roborock.web_api import UserWebApiClient
 
 REFUSAL_PAUSE_SECONDS = 6 * 60 * 60
 """How long the broker is left alone after it refused the sign-in. The library waits as long when that happens later."""
+FAILURES = {"fail", "failed", "error"}
+"""Results of a Q7 that are no success, although the code of the answer says so."""
 
 
 class Broker(MqttSession):
@@ -131,6 +134,26 @@ class Appliance(RoborockDevice):
             self._channel.release()
 
 
+class Q7Channel(Q7RpcChannel):
+    """The questions and orders to a Q7. Every failure is an exception of the library here."""
+
+    def __init__(self, channel: Q7RpcChannel) -> None:
+        self._channel = channel
+
+    @override
+    async def send_command(self, command: CommandType, params: Any = None) -> DecodedB01Response:
+        try:
+            answer = await self._channel.send_command(command, params)
+        except RoborockException:
+            raise
+        except Exception as error:
+            raise RoborockException(f"A message could not be read: {type(error).__name__}") from error
+        result = answer.get("result") if isinstance(answer, dict) else answer
+        if isinstance(result, str) and result.lower() in FAILURES:
+            raise RoborockException("The device says that it failed")
+        return answer
+
+
 class Household(DeviceManager):
     """Makes the devices of the account. `on_ready` gets each once it can be used."""
 
@@ -214,7 +237,7 @@ class Household(DeviceManager):
         """The library needs a serial number, but only for the map. The id takes the place of one that is missing."""
         info = replace(info, sn=info.sn or info.duid)
         channel = create_b01_q7_channel(info, product, mqtt)
-        return channel, b01.q7.create(product, info, rpc_channel=channel, map_rpc_channel=channel)
+        return channel, b01.q7.create(product, info, rpc_channel=Q7Channel(channel), map_rpc_channel=channel)
 
     def _local_session(self, info: HomeDataDevice) -> LocalSession:
         def channel(host: str) -> LocalChannel:

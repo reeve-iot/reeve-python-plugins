@@ -25,6 +25,7 @@ from roborock.data import (
     ZeoState,
 )
 from roborock.data.b01_q7 import (
+    B01Fault,
     CleanPathPreferenceMapping,
     CleanRepeatMapping,
     CleanTypeMapping,
@@ -52,7 +53,7 @@ from roborock.exceptions import (
     RoborockUnsupportedFeature,
 )
 from roborock.roborock_message import RoborockB01Props, RoborockDyadDataProtocol, RoborockZeoProtocol
-from roborock.roborock_typing import RoborockCommand
+from roborock.roborock_typing import RoborockB01Q7Methods, RoborockCommand
 
 from household import Appliance
 
@@ -125,8 +126,16 @@ Q7_ACTIVITIES = {
     WorkStatusMapping.MOP_AIRDRYING: "docked",
     WorkStatusMapping.WORKING_SLEEP: "paused",
 }
+Q7_FAULTS = {int(name.removeprefix("F_")): fault.value for name, fault in B01Fault.__members__.items()} | {0: "none"}
+"""The words of the library for the codes. Its own reading gives nothing for a code that shares its word."""
+Q7_HARDWARE = range(500, 700)
+Q7_BATTERY = {502, 518, 533, 534}
+"""How the table of the library is split. The codes from 500 to 699 are faults of the vacuum itself: where they have a
+text it asks people to clean, free, mount or move something, except for these four about an empty battery and a long
+sleep. The other codes are notices about a cleaning, such as that it is complete or did not reach a place."""
 Q7_VALUES = [
     RoborockB01Props.STATUS,
+    RoborockB01Props.FAULT,
     RoborockB01Props.QUANTITY,
     RoborockB01Props.WIND,
     RoborockB01Props.WATER,
@@ -390,6 +399,20 @@ class Q7:
 
     api: Q7PropertiesApi
     values: B01Props = field(default_factory=B01Props)
+    fault: object = None
+    """The code as the vacuum sends it."""
+
+    @property
+    def fault_name(self) -> str | None:
+        """Never says that there is no fault unless the vacuum does."""
+        if self.fault is None:
+            return None
+        known = Q7_FAULTS.get(self.fault) if isinstance(self.fault, int) else None
+        return known or f"unknown ({self.fault})"
+
+    @property
+    def is_stuck(self) -> bool:
+        return self.fault in Q7_HARDWARE and self.fault not in Q7_BATTERY
 
 
 Q7_PROPERTIES: list[Property[Q7]] = [
@@ -422,6 +445,7 @@ Q7_PROPERTIES: list[Property[Q7]] = [
         lambda q7, value: q7.api.set_repeat_state(CleanRepeatMapping(value)),
     ),
     Property("status", "Status", lambda q7: q7.values.status, "String"),
+    Property("fault", "Fault or notice", lambda q7: q7.fault_name, "String"),
     Property(
         "mainBrushLeft", "Main brush left", lambda q7: _minutes_in_hours(q7.values.main_brush_time_left), unit="h"
     ),
@@ -517,7 +541,7 @@ class Unit[T](reeve.devices.Device):
             await self.read()
             _ = self.description(), self.state()
         except RoborockException:
-            self._fail("does not answer")
+            self._fail(self.silence)
         except Exception as error:
             _log.debug("What %s says cannot be read: %s", self.name, type(error).__name__)
             self._fail("gave an answer that the plugin does not understand", is_odd=True)
@@ -525,6 +549,10 @@ class Unit[T](reeve.devices.Device):
             self.heard()
             self.trouble, self.is_odd = None, False
         self._tell_loss()
+
+    @property
+    def silence(self) -> str:
+        return "does not answer"
 
     def _fail(self, trouble: str, *, is_odd: bool = False) -> None:
         self._silent += self.turns
@@ -810,7 +838,26 @@ class Q7Vacuum(Unit[Q7]):
 
     @override
     async def read(self) -> None:
-        self.api.values = await self.api.api.query_values(Q7_VALUES) or B01Props()
+        answer = await self.api.api.send(RoborockB01Q7Methods.GET_PROP, {"property": Q7_VALUES})
+        self.api.fault = answer.pop("fault", None)
+        self.api.values = B01Props.from_dict(answer)
+
+    @property
+    @override
+    def silence(self) -> str:
+        if self.api.values.status is not None:
+            return super().silence
+        return (
+            "never answered the question for its state. It may be switched off, "
+            "or its model does not know one of the values and refuses them all"
+        )
+
+    @property
+    def _activity(self) -> str | None:
+        """A fault shows while the vacuum stands. It can still name one that no longer keeps it from its work."""
+        status = self.api.values.status
+        activity = None if status is None else Q7_ACTIVITIES.get(status)
+        return "error" if activity in ("idle", "paused") and self.api.is_stuck else activity
 
     @override
     def members(self) -> dict[str, Any]:
@@ -821,7 +868,7 @@ class Q7Vacuum(Unit[Q7]):
         values = self.api.values
         return {
             "type": "Vacuum",
-            "activity": None if values.status is None else Q7_ACTIVITIES.get(values.status),
+            "activity": self._activity,
             "fanSpeed": None if values.wind is None else _label(values.wind),
             "batteryLevel": values.battery,
         }

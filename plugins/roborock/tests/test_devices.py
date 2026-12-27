@@ -368,6 +368,7 @@ class Q7Tests(RoborockTests):
                 "cleaningRoute": "balanced",
                 "cleaningCycles": "one",
                 "status": "sweep_moping",
+                "fault": "none",
                 "mainBrushLeft": "216.7",
                 "sideBrushLeft": "150.0",
                 "filterLeft": "125.0",
@@ -415,6 +416,76 @@ class Q7Tests(RoborockTests):
                 await self.reeve.advance(2 * TURN)
                 self.assertEqual(self.reeve.states["q7"]["activity"], activity)
                 self.assertEqual(self.reeve.states["q7"]["batteryLevel"], 100)
+
+    async def test_a_q7_that_is_stuck_shows_it(self) -> None:
+        robot = Q7()
+        await self.start(robot)
+        for code, status, fault, activity in [
+            (513, 1, "robot_trapped", "error"),
+            (514, 2, "robot_trapped", "error"),
+            (512, 0, "docking_error", "error"),
+            (572, 11, "main_brush_entangled", "error"),
+            (504, 1, "fault_504", "error"),
+            (522, 5, "mop_not_installed", "cleaning"),
+            (560, 4, "side_brush_entangled", "docked"),
+            (518, 1, "low_battery", "idle"),
+            (533, 0, "long_sleep", "idle"),
+            (407, 1, "cleaning_in_progress", "idle"),
+            (2012, 1, "cannot_reach_target", "idle"),
+            (2102, 1, "cleaning_complete", "idle"),
+            (4711, 1, "unknown (4711)", "idle"),
+            ("odd", 1, "unknown (odd)", "idle"),
+            (0, 1, "none", "idle"),
+        ]:
+            with self.subTest(code=code):
+                robot.values |= {"fault": code, "status": status}
+                await self.reeve.advance(2 * TURN)
+                state = self.reeve.states["q7"]
+                self.assertEqual((properties(state)["fault"], state["activity"]), (fault, activity))
+
+        del robot.values["fault"]
+        await self.reeve.advance(2 * TURN)
+        self.assertIsNone(properties(self.reeve.states["q7"])["fault"])
+
+    async def test_a_q7_that_says_fail_did_not_take_the_command(self) -> None:
+        robot = Q7()
+        _, instance = await self.start(robot)
+        for robot.result in ("fail", "FAILED", "error"):
+            with (
+                self.subTest(result=robot.result),
+                self.assertRaisesRegex(reeve.PluginError, "Seven did not take the command."),
+            ):
+                await instance.command("q7", {"vacuum.command": verb("start")})
+            with self.assertRaisesRegex(reeve.PluginError, "Seven did not take the command."):
+                await self.write(instance, "q7", cleaningRoute="deep")
+
+    async def test_a_q7_that_refuses_the_whole_question_is_explained(self) -> None:
+        robot = Q7()
+        robot.unknown = {"mop_life"}
+        _, instance = await self.start(robot)
+
+        await self.reeve.advance(4 * TURN)
+        self.assertFalse(self.reeve.online["q7"])
+        message = (await self.health(instance))["message"]
+        self.assertIn("Seven never answered the question for its state", message)
+        self.assertIn("does not know one of the values", message)
+
+    async def test_a_message_that_cannot_be_read_does_no_harm_to_others(self) -> None:
+        robot = Q7()
+        _, instance = await self.start(robot, Vacuum())
+        for robot.noise in (b"[1, 2]", b"\xff\xfe", b'{"dps": {"10001": "[]"}}'):
+            with self.subTest(noise=robot.noise):
+                await self.reeve.advance(2 * TURN)
+                self.assertTrue(self.reeve.online["vacuum"])
+                self.assertTrue(self.reeve.online["q7"])
+            robot.noise = None
+            await self.reeve.advance(2 * TURN)
+        robot.noise = b"[1, 2]"
+        with self.assertRaisesRegex(reeve.PluginError, "Seven did not take the command."):
+            await instance.command("q7", {"vacuum.command": verb("start")})
+        await self.reeve.advance(6 * TURN)
+        self.assertEqual((self.reeve.online["vacuum"], self.reeve.online["q7"]), (True, False))
+        self.assertEqual((await self.health(instance))["message"], "Seven does not answer.")
 
     async def test_the_verbs_reach_a_q7(self) -> None:
         robot = Q7()

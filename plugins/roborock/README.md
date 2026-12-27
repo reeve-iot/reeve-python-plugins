@@ -86,11 +86,22 @@ the block **Get Raw Device Property** and set those that can be set with **Set R
 | `mopIntensity` | Can be set, not on a Q10. The words differ between the models and are listed with the property |
 | `mopRoute` | Can be set, not on a Q7 or Q10. The words differ like those of the intensity |
 | `cleaningRoute`, `cleaningCycles` | Only on a Q7. Can be set: `balanced` or `deep`, and `one` or `two` |
-| `status`, `error`, `dockError`, `fault` | The words of the library. `fault` of a Q10 also names what is no error. A Q7 has only `status`. A code that the library does not know is `unknown` |
+| `status`, `error`, `dockError`, `fault` | The words of the library. `fault` of a Q7 or Q10 also names what is no error. They have no `error`. A code that the library does not know is `unknown` |
 | `cleaningTime`, `cleaningArea`, `cleaningProgress` | Of the current or last cleaning, not on a Q7 |
 | `mainBrushLeft`, `sideBrushLeft`, `filterLeft`, `sensorsLeft`, `mopLeft`, `dockStrainerLeft`, `dockBrushLeft` | Hours until Roborock recommends to replace or clean the part, negative when that is over, which a Q7 shows as zero. Only a Q7 has `mopLeft`. A Q10 tells the hours of use instead, as `mainBrushUsed` and so on |
 | `mopAttached`, `waterTankAttached`, `waterShortage`, `dirtyWaterTankFull`, `cleanWaterTankEmpty`, `cleaningFluidEmpty`, `mopDryingLeft` | The mop and the dock |
 | `totalCleaningTime`, `totalCleaningArea`, `totalCleaningCount`, `lastCleaningStart`, `lastCleaningEnd` | Not on a Q7. A Q10 has the first three |
+
+**A Q7 that is stuck** shows the activity **Error** while it stands, and `fault` says why, for example `robot_trapped`.
+That goes for the codes 500 to 699 of the library's table, which are faults of the vacuum itself, except `low_battery`,
+`low_battery_shutdown` and `long_sleep`. The other codes are notices about a cleaning, such as `cleaning_complete` or
+`cannot_reach_target`, and do not change the activity. A code without a word in the table is named by its number, as
+`fault_504` or `unknown (4711)`, and `none` appears only when the vacuum reports no fault. Where the line between faults
+and notices lies was read from the texts of the table and not tried on a vacuum.
+
+**A Q7 that never comes online** although it works in the app may be a model that does not know one of the values the
+plugin asks for and refuses the whole question. Whether there is such a model is not known. The health of the instance
+names this possibility. Please report the model.
 
 Not supported:
 
@@ -100,10 +111,10 @@ Not supported:
 - Servers of your own in place of the cloud of Roborock.
 
 Not ported: the picture of the map and what needs the map, which are the room the vacuum is in, zones, going to a point
-and choosing among several maps; the rooms of a Q7 or Q10; the faults of a Q7, several of which the library cannot read;
-the routines of the app; resetting consumables; emptying the bin, washing and drying the mop; the settings of the dock;
-volume, child lock, do not disturb, off-peak charging and the status light. Home Assistant also discovers a vacuum by
-the first half of its hardware address, `24:9E:7D` and `B0:4A:39`. The plugin goes by the name `roborock-` alone.
+and choosing among several maps; the rooms of a Q7 or Q10; the routines of the app; resetting consumables; emptying the
+bin, washing and drying the mop; the settings of the dock; volume, child lock, do not disturb, off-peak charging and the
+status light. Home Assistant also discovers a vacuum by the first half of its hardware address, `24:9E:7D` and
+`B0:4A:39`. The plugin goes by the name `roborock-` alone.
 
 The package has no picture of the map because Pillow, the library that draws it, is larger than a plugin may be. The
 directory `PIL` takes its place, so that the device library can be loaded.
