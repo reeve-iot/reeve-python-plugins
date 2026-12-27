@@ -40,7 +40,7 @@ from roborock.data.b01_q7 import (
     WaterLevelMapping,
     WorkStatusMapping,
 )
-from roborock.data.b01_q10.b01_q10_code_mappings import B01_Q10_DP, YXCleanType, YXDeviceState, YXFanLevel
+from roborock.data.b01_q10.b01_q10_code_mappings import B01_Q10_DP, YXCleanType, YXDeviceState, YXFanLevel, YXFault
 from roborock.data.code_mappings import RoborockEnum
 from roborock.data.v1.v1_code_mappings import CleanFluidStatus
 from roborock.data.v1.v1_containers import StatusField, StatusV2
@@ -394,7 +394,6 @@ Q10: list[Property[Q10PropertiesApi]] = [
         lambda api, value: api.vacuum.set_clean_mode(YXCleanType(value)),
     ),
     Property("status", "Status", lambda api: api.status.status, "String"),
-    Property("fault", "Fault or notice", lambda api: api.status.fault_name, "String"),
     Property("cleaningTime", "Cleaning time", lambda api: _minutes(api.status.clean_time), unit="min"),
     Property("cleaningArea", "Cleaning area", lambda api: api.status.clean_area, unit="m²"),
     Property("cleaningProgress", "Cleaning progress", lambda api: api.status.cleaning_progress, unit="%"),
@@ -758,7 +757,9 @@ class Q10Vacuum(Unit[Q10PropertiesApi]):
     """
 
     def __init__(self, device: Appliance, api: Q10PropertiesApi) -> None:
-        super().__init__(device, api, Q10)
+        self._fault: str | None = None
+        fault = Property[Q10PropertiesApi]("fault", "Fault or notice", lambda _: self._fault, "String")
+        super().__init__(device, api, [*Q10, fault])
         self.speeds = {_label(level): level for level in YXFanLevel if level != YXFanLevel.UNKNOWN}
         self._news = asyncio.Event()
 
@@ -774,12 +775,26 @@ class Q10Vacuum(Unit[Q10PropertiesApi]):
         def updated(decoded_dps: dict[B01_Q10_DP, Any]) -> None:
             """The library calls it for each message with values, also when they are the same as before."""
             update(decoded_dps)
+            self._forget_old_values(decoded_dps)
             self.heard()
             self._news.set()
+            report()
 
         self.api.status.update_from_dps = updated
-        self.api.status.add_update_listener(report)
         self.api.consumable.add_update_listener(report)
+
+    def _forget_old_values(self, codes: Mapping[B01_Q10_DP, Any]) -> None:
+        """The library keeps the last value when it does not know a code."""
+        status = self.api.status
+        if B01_Q10_DP.STATUS in codes and YXDeviceState.from_code_optional(codes[B01_Q10_DP.STATUS]) is None:
+            status.status = YXDeviceState.UNKNOWN
+        if B01_Q10_DP.FAN_LEVEL in codes and YXFanLevel.from_code_optional(codes[B01_Q10_DP.FAN_LEVEL]) is None:
+            status.fan_level = YXFanLevel.UNKNOWN
+        if B01_Q10_DP.CLEAN_MODE in codes and YXCleanType.from_code_optional(codes[B01_Q10_DP.CLEAN_MODE]) is None:
+            status.clean_mode = YXCleanType.UNKNOWN
+        if B01_Q10_DP.FAULT in codes:
+            code = codes[B01_Q10_DP.FAULT]
+            self._fault = YXFault.from_code_optional(code) or f"unknown ({code})"
 
     @override
     async def read(self) -> None:
