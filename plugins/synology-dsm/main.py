@@ -1,6 +1,6 @@
 import logging
-import re
 from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from typing import Any, ClassVar, Self
 
 import reeve
@@ -22,15 +22,19 @@ from reeve.records import (
     RepairFlowSubmitRequest,
 )
 
+from certificates import FINGERPRINT, NAMES, Certificate, fields_of, is_older, readable, with_certificate
 from connection import (
     PATIENT_SECONDS,
     TIMEOUT_SECONDS,
     CertificateChanged,
+    CertificateProblem,
     CodeWanted,
     LoginRefused,
     Nas,
     certificate_of,
+    is_pinned,
     opened,
+    remembered,
 )
 from devices import read
 
@@ -64,45 +68,97 @@ class SynologyDsm(PollingPlugin):
 
     stranger: str | None = ""
     """What is wrong with the certificate, if anything, and empty at first for the same reason."""
-    saved_certificate: str | None = None
+    saved_certificate: Certificate | None = None
+    """The one that is known to be in the saved configuration."""
+    is_open: bool = False
+    """Whether the NAS had the certificate of the settings when it was looked at last."""
     is_unsaved: bool = False
     """Whether the certificate could not be saved, which is logged once."""
 
     async def connect(self) -> None:
-        self.saved_certificate = self.configuration.get("certificate") or None
-        self.nas = await self.resources.enter_async_context(opened(self.configuration))
+        self.settings: Mapping[str, Any] = self.configuration
+        self._opened = AsyncExitStack()
+        self.resources.push_async_callback(self._close)
+        try:
+            if is_pinned(self.configuration):
+                self.saved_certificate = remembered(self.configuration)
+                if self.saved_certificate is None:
+                    self.settings = await self._stored()
+            await self._use(self.settings)
+        except CertificateProblem as problem:
+            await self._report_certificate(problem)
+            raise
+
+    async def _close(self) -> None:
+        await self._opened.aclose()
 
     async def refresh(self) -> None:
         """A refused login is no failure: Reeve would start the instance again, and DSM blocks who tries too often."""
+        refusal = None
+        try:
+            if self.is_open:
+                try:
+                    refusal = await self._read()
+                except CertificateChanged:
+                    self.is_open = False
+            if not self.is_open:
+                await self._use(await self._stored())
+                refusal = await self._read()
+            if await self._is_certificate_replaced():
+                refusal = await self._read()
+        except CertificateProblem as problem:
+            await self._report_certificate(problem)
+            raise
+        await self._report_certificate(None)
+        await self._report_login(refusal)
+
+    async def _read(self) -> str | None:
+        """Gives the reason when the NAS refuses the login."""
         try:
             self.devices = await read(self.nas, seconds=PATIENT_SECONDS if self.devices else TIMEOUT_SECONDS)
-            if await self._is_certificate_replaced():
-                self.devices = await read(self.nas)
         except LoginRefused as refused:
             self.devices = []
-            await self._report_certificate(None)
-            await self._report_login(refused.message)
-        except CertificateChanged as changed:
-            await self._report_certificate(changed.message)
-            raise
-        else:
-            await self._report_certificate(None)
-            await self._report_login(None)
+            return refused.message
+        return None
+
+    async def _stored(self) -> Mapping[str, Any]:
+        """The configuration as it is now, since another replica or a repair can have saved a certificate.
+
+        The certificate that the instance knows is not forgotten when there is none, or when nobody can tell.
+        """
+        try:
+            stored: Mapping[str, Any] = await _load(self.host, await self._instance_id())
+        except reeve.HostError as error:
+            _log.debug("The configuration could not be read: %s", error.message)
+            stored = self.settings
+        if not stored.get(FINGERPRINT):
+            stored = with_certificate(stored, self.known_certificate)
+        return {**stored, "verifyCertificate": False}
+
+    async def _instance_id(self) -> str:
+        instance_id = (await self.host.host_info()).get("instanceId")
+        assert instance_id is not None
+        return instance_id
+
+    @property
+    def known_certificate(self) -> Certificate | None:
+        return self.nas.certificate if hasattr(self, "nas") else self.saved_certificate
 
     async def _is_certificate_replaced(self) -> bool:
-        """Saves the one of an instance which a version made that did not look at it.
+        """Saves the one of an instance which a version made that did not look at it, and the renewal of a saved one.
 
         Another replica can do the same at that time. So the one that was stored counts, which is read once more after
         it was saved.
         """
-        if self.nas.certificate is None or self.nas.certificate == self.saved_certificate:
+        known = self.nas.certificate
+        if known is None or known == self.saved_certificate:
             return False
         try:
-            instance_id = (await self.host.host_info()).get("instanceId")
-            assert instance_id is not None
-            saved = (await self.host.settings_config_get({"instanceId": instance_id}))["config"]
-            if not (stored := saved.get("certificate")):
-                await _save(self.host, instance_id, saved | {"certificate": self.nas.certificate})
+            instance_id = await self._instance_id()
+            saved = await _load(self.host, instance_id)
+            stored = remembered(saved)
+            if stored is None or is_older(stored, known, remembered(self.settings)):
+                await _save(self.host, instance_id, with_certificate(saved, known))
                 return False
         except reeve.HostError as error:
             if not self.is_unsaved:
@@ -110,23 +166,24 @@ class SynologyDsm(PollingPlugin):
             self.is_unsaved = True
             return False
         self.saved_certificate = stored
-        if stored == self.nas.certificate:
+        if stored.fingerprint == known.fingerprint:
+            self.nas.certificate = stored
             return False
         await self._use({**saved, "verifyCertificate": False})
         return True
 
-    async def _report_certificate(self, stranger: str | None) -> None:
+    async def _report_certificate(self, problem: CertificateProblem | None) -> None:
+        stranger = None if problem is None else problem.message
         if stranger == self.stranger:
             return
-        if stranger is None:
+        if problem is None:
             await self.host.issue_clear({"code": CERTIFICATE_CHANGED})
         else:
             issue: IssueReport = {
                 "code": CERTIFICATE_CHANGED,
                 "severity": "Error",
-                "message": stranger,
-                "fixHint": "A NAS that renewed its certificate or was reset has a new one. Then confirm it. Otherwise "
-                "look which device has the address.",
+                "message": problem.message,
+                "fixHint": problem.hint,
                 "repairFlowId": TRUST,
             }
             await self.host.issue_raise(issue)
@@ -134,13 +191,22 @@ class SynologyDsm(PollingPlugin):
 
     async def trust(self, configuration: Mapping[str, Any]) -> None:
         """Goes on with the certificate of this configuration, which was saved."""
-        await self._use(configuration)
+        self.settings, self.is_open = configuration, False
+        await self.update()
+
+    async def sign_in(self, configuration: Mapping[str, Any]) -> None:
+        """Goes on with the login of this configuration, which was saved."""
+        self.settings = configuration
+        self.nas.use(configuration["username"], configuration["password"], configuration.get("deviceToken"))
         await self.update()
 
     async def _use(self, configuration: Mapping[str, Any]) -> None:
-        nas = await self.resources.enter_async_context(opened(configuration))
-        await self.nas.close()
-        self.nas, self.saved_certificate = nas, nas.certificate
+        """Ends the connection that was used before once there is another one."""
+        self.settings, self.is_open = configuration, False
+        fresh = AsyncExitStack()
+        self.nas = await fresh.enter_async_context(opened(configuration))
+        before, self._opened, self.is_open = self._opened, fresh, True
+        await before.aclose()
 
     async def _report_login(self, refusal: str | None) -> None:
         if refusal == self.refusal:
@@ -205,11 +271,12 @@ class SynologyDsm(PollingPlugin):
         if not entered.get("password"):
             if "password" not in configured:
                 return flows.retry("Enter the password of the user.")
-            kept = [*SECRETS, "certificate"]
+            kept = [*SECRETS, FINGERPRINT, NAMES]
             return flows.finish(entered | {name: configured[name] for name in kept if name in configured})
-        known = configured.get("certificate", "") if entered["host"] == configured.get("host") else ""
+        is_same = entered["host"] == configured.get("host")
+        known = {name: configured[name] for name in (FINGERPRINT, NAMES) if is_same and name in configured}
         try:
-            login = await _sign_in(entered | {"certificate": known}, request["answers"]["code"] if is_code else None)
+            login = await _sign_in(entered | known, request["answers"]["code"] if is_code else None)
         except reeve.PluginError as error:
             return _instead(error, allow_back=True)
         return flows.finish(entered | login)
@@ -223,7 +290,7 @@ class SynologyDsm(PollingPlugin):
                 "Another device can pose as the NAS with a certificate of its own. Go on only when you know why the "
                 "NAS has a new one, for example because it renewed the old one or was reset."
             )
-            return flows.info(READY, "The certificate of the NAS has changed", text)
+            return flows.info(READY, "Confirm the certificate of the NAS", text)
         user = None if instance is None else instance.nas.user
         return flows.form(LOGIN, "Sign in to the NAS", _login_fields(user=user))
 
@@ -236,25 +303,19 @@ class SynologyDsm(PollingPlugin):
         instance_id, answers = request["pluginInstanceId"], request["answers"]
         is_code = request["stepId"] == CODE
         entered = request["priorStepAnswers"][LOGIN] if is_code else answers
-        saved = (await host.settings_config_get({"instanceId": instance_id}))["config"]
+        saved = await _load(host, instance_id)
+        if instance is not None and not saved.get(FINGERPRINT):
+            saved = with_certificate(saved, instance.known_certificate)
         verify = saved.get("verifyCertificate", "").lower() != "false"
+        configuration = {name: value for name, value in saved.items() if name not in SECRETS} | entered
         try:
-            login = await _sign_in(
-                {
-                    "host": saved["host"],
-                    "verifyCertificate": verify,
-                    "certificate": saved.get("certificate"),
-                    **entered,
-                },
-                answers["code"] if is_code else None,
-            )
+            login = await _sign_in({**configuration, "verifyCertificate": verify}, answers["code"] if is_code else None)
         except reeve.PluginError as error:
             return _instead(error)
-        kept = {name: value for name, value in saved.items() if name not in SECRETS}
-        await _save(host, instance_id, kept | login)
+        configuration |= login
+        await _save(host, instance_id, configuration)
         if instance is not None:
-            instance.nas.use(login["username"], login["password"], login.get("deviceToken"))
-            await instance.update()
+            await instance.sign_in({**configuration, "verifyCertificate": verify})
         return flows.finish()
 
     @classmethod
@@ -262,7 +323,7 @@ class SynologyDsm(PollingPlugin):
         cls, instance: Self | None, host: reeve.Host, request: RepairFlowSubmitRequest
     ) -> FlowSubmitResponse:
         instance_id = request["pluginInstanceId"]
-        saved = (await host.settings_config_get({"instanceId": instance_id}))["config"]
+        saved = await _load(host, instance_id)
         if request["stepId"] == READY:
             try:
                 now = await certificate_of(saved["host"])
@@ -271,18 +332,22 @@ class SynologyDsm(PollingPlugin):
             field = flows.field(
                 "certificate",
                 "Fingerprint",
-                default=now,
+                default=now.fingerprint,
                 description="SHA-256. The browser shows the same one for the certificate when you open DSM.",
             )
             return flows.next_step(flows.form(CERTIFICATE, "Trust this certificate?", [field]))
-        certificate = request["answers"]["certificate"].replace(":", "").strip().lower()
-        if not re.fullmatch("[0-9a-f]{64}", certificate):
+        certificate = readable(request["answers"][FINGERPRINT])
+        if certificate is None:
             return flows.retry("A SHA-256 fingerprint has 64 hexadecimal digits.")
-        saved = saved | {"certificate": certificate}
+        saved = with_certificate(saved, Certificate(certificate))
         await _save(host, instance_id, saved)
         if instance is not None:
             await instance.trust({**saved, "verifyCertificate": False})
         return flows.finish()
+
+
+async def _load(host: reeve.Host, instance_id: str) -> dict[str, str]:
+    return (await host.settings_config_get({"instanceId": instance_id}))["config"]
 
 
 async def _save(host: reeve.Host, instance_id: str, configuration: dict[str, str]) -> None:
@@ -296,8 +361,7 @@ async def _sign_in(configuration: Mapping[str, Any], code: str | None) -> dict[s
     async with opened(configuration) as nas:
         await read(nas, code=code and code.replace(" ", ""))
         login = {"username": configuration["username"], "password": configuration["password"]}
-        if nas.certificate is not None:
-            login["certificate"] = nas.certificate
+        login |= fields_of(nas.certificate)
         if code is None:
             return login
         if nas.library.device_token is None:
@@ -308,7 +372,7 @@ async def _sign_in(configuration: Mapping[str, Any], code: str | None) -> dict[s
 def _instead(error: reeve.PluginError, *, allow_back: bool = False) -> FlowSubmitResponse:
     """What follows a login that did not work."""
     if isinstance(error, CertificateChanged):
-        return flows.retry(f"{error.message} Confirm a new certificate with the repair of that problem first.")
+        return flows.retry(f"{error.message} Confirm the certificate with the repair of that problem first.")
     if not isinstance(error, CodeWanted):
         return flows.retry(error.message)
     code = flows.field("code", "Code", sensitive=True, description="The six digits that your authenticator app shows.")

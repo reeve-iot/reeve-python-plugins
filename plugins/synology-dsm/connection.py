@@ -6,7 +6,6 @@ address with the id of the session and are in no message.
 """
 
 import asyncio
-import hashlib
 import logging
 import ssl
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
@@ -28,6 +27,8 @@ from synology_dsm.exceptions import (
     SynologyDSMRequestException,
 )
 
+from certificates import Certificate, accept, look, remembered_in
+
 PORTS = {"https": 5001, "http": 5000}
 DEVICE_NAME = "Reeve"
 
@@ -35,7 +36,6 @@ TIMEOUT_SECONDS = 25
 PATIENT_SECONDS = 60
 """For a NAS that worked before. Its disks may have to start first."""
 SIGN_OUT_SECONDS = 2
-CERTIFICATE_SECONDS = 15
 
 SESSION_ENDED = (106, 107)
 """The errors for a session that has expired and for one that another login replaced."""
@@ -56,6 +56,16 @@ BLOCKED = {
     411: "has locked the user {user} for a while because of wrong logins.",
 }
 
+FOREIGN = (
+    SynologyDSMAPINotExistsException,
+    SynologyDSMAPINoDataException,
+    AttributeError,
+    LookupError,
+    TypeError,
+    ValueError,
+)
+"""What the library raises for an answer that no NAS gives."""
+
 logging.getLogger("synology_dsm").setLevel(logging.INFO)
 
 
@@ -63,8 +73,23 @@ class LoginRefused(PluginError):
     """The NAS does not accept the login, and would not accept it the next time."""
 
 
-class CertificateChanged(PluginError):
+class CertificateProblem(PluginError):
+    """The password goes nowhere until somebody confirms the certificate."""
+
+    hint: str
+
+
+class CertificateChanged(CertificateProblem):
     """The device has another certificate than the NAS had."""
+
+    hint = (
+        "A NAS that made a new certificate or was reset has another one. Then confirm it. Otherwise look which device "
+        "has the address."
+    )
+
+
+class CertificateUnreadable(CertificateProblem):
+    hint = "Confirm the certificate that the NAS has now."
 
 
 class CodeWanted(LoginRefused):
@@ -73,12 +98,13 @@ class CodeWanted(LoginRefused):
 
 class _Library(SynologyDSM):
     async def post(self, api: str, method: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
-        """Gives the login one name for all computers that Reeve runs on.
+        """Gives the login one name for all computers that Reeve runs on, and sends it to no other address.
 
         The device token goes with it. The library takes the name of the host, which is a new one for each pod.
         """
         if (api, method) == (API_AUTH, "login"):
             params = (params or {}) | {"device_name": DEVICE_NAME}
+            kwargs["allow_redirects"] = False
         library: Any = super()
         return await library.post(api, method, params, **kwargs)
 
@@ -89,8 +115,8 @@ class Nas:
     def __init__(self, configuration: Mapping[str, Any], session: aiohttp.ClientSession) -> None:
         self.scheme, self.host, self.port = _address(configuration["host"])
         self.address = f"{self.scheme}://{f'[{self.host}]' if ':' in self.host else self.host}:{self.port}"
-        self.certificate: str | None = None
-        """The SHA-256 fingerprint of the only certificate that is accepted, when nobody else vouches for it."""
+        self.certificate: Certificate | None = None
+        """The only one that is accepted, when the check is off."""
         self._session = session
         self._turn = asyncio.Lock()
         self.use(configuration["username"], configuration["password"], configuration.get("deviceToken"))
@@ -128,7 +154,7 @@ class Nas:
                 return await work()
 
     async def close(self) -> None:
-        with suppress(SynologyDSMException, TimeoutError):
+        with suppress(SynologyDSMException, TimeoutError, *FOREIGN):
             async with asyncio.timeout(SIGN_OUT_SECONDS):
                 await self.library.logout()
 
@@ -166,18 +192,9 @@ class Nas:
             ) from None
         except SynologyDSMRequestException as error:
             if isinstance(error.__cause__, aiohttp.ServerFingerprintMismatch):
-                raise CertificateChanged(
-                    f"The device at {self.address} has another certificate than the NAS had, so it gets no password."
-                ) from None
+                raise _changed(self.address) from None
             raise PluginError(self._absence(error.__cause__)) from None
-        except (
-            SynologyDSMAPINotExistsException,
-            SynologyDSMAPINoDataException,
-            AttributeError,
-            LookupError,
-            TypeError,
-            ValueError,
-        ):
+        except FOREIGN:
             raise PluginError(self._foreign) from None
         except SynologyDSMException as error:
             raise PluginError(f"The NAS at {self.address} answers with the error {_code_of(error)}.") from None
@@ -208,13 +225,18 @@ class Nas:
 async def opened(configuration: Mapping[str, Any]) -> AsyncGenerator[Nas]:
     """The NAS of a configuration. The end of the block ends the session on it.
 
-    With the check of the certificate off, the NAS has to have the one that is known, or else the one it has now.
+    With the check of the certificate off, the NAS has to have the one that is remembered or its renewal. Without a
+    remembered one it is the one that the NAS has now.
     """
     accepted: bool | aiohttp.Fingerprint = True
     certificate = None
-    if configuration["verifyCertificate"] is False and _address(configuration["host"])[0] == "https":
-        certificate = configuration.get("certificate") or await certificate_of(configuration["host"])
-        accepted = aiohttp.Fingerprint(bytes.fromhex(certificate))
+    if is_pinned(configuration):
+        scheme, host, port = _address(configuration["host"])
+        with _reaching(host, port):
+            certificate = await asyncio.to_thread(accept, host, port, remembered(configuration))
+        if certificate is None:
+            raise _changed(f"{scheme}://{host}:{port}")
+        accepted = aiohttp.Fingerprint(bytes.fromhex(certificate.fingerprint))
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=accepted)) as session:
         nas = Nas(configuration, session)
         nas.certificate = certificate
@@ -224,22 +246,41 @@ async def opened(configuration: Mapping[str, Any]) -> AsyncGenerator[Nas]:
             await nas.close()
 
 
-async def certificate_of(entered: str) -> str:
-    """The fingerprint of the certificate that the device at the address has now, whoever signed it."""
-    _, host, port = _address(entered)
-    context = ssl.create_default_context()
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
+def is_pinned(configuration: Mapping[str, Any]) -> bool:
+    """Whether the plugin itself looks after the certificate."""
+    return configuration["verifyCertificate"] is False and _address(configuration["host"])[0] == "https"
+
+
+def remembered(configuration: Mapping[str, Any]) -> Certificate | None:
     try:
-        async with asyncio.timeout(CERTIFICATE_SECONDS):
-            _, writer = await asyncio.open_connection(host, port, ssl=context)
+        return remembered_in(configuration)
+    except ValueError:
+        raise CertificateUnreadable(
+            "The saved fingerprint of the certificate of the NAS cannot be read, so the NAS gets no password."
+        ) from None
+
+
+async def certificate_of(entered: str) -> Certificate:
+    """The certificate that the device at the address has now, whoever signed it."""
+    _, host, port = _address(entered)
+    with _reaching(host, port):
+        return await asyncio.to_thread(look, host, port)
+
+
+@contextmanager
+def _reaching(host: str, port: int) -> Generator[None]:
+    try:
+        yield
     except ssl.SSLError:
         raise PluginError(f"The NAS at {host}:{port} offers no encrypted connection there.") from None
     except OSError:
         raise PluginError(f"The NAS at {host}:{port} does not answer.") from None
-    certificate = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
-    writer.close()
-    return hashlib.sha256(certificate).hexdigest()
+
+
+def _changed(address: str) -> CertificateChanged:
+    return CertificateChanged(
+        f"The device at {address} has another certificate than the NAS had, so it gets no password."
+    )
 
 
 def _address(entered: str) -> tuple[str, str, int]:

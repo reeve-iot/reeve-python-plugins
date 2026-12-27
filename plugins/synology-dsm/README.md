@@ -36,8 +36,11 @@ off: the plugin remembers the certificate that the NAS has at the setup and send
 it.
 
 - Nothing proves who answers during the setup itself. Set the NAS up in a network you trust.
-- When a device with another certificate answers, the plugin connects no more and Reeve shows a problem. A NAS that
-  renewed its certificate or was reset has a new one. The repair shows its fingerprint, and once you confirm it the
+- When a public authority signed the remembered certificate, the plugin accepts a renewed one without asking. The new
+  one has to be signed by a public authority too and to be valid for a name that was in the old one. The address of the
+  NAS can be another one, such as an IP address.
+- When a device with any other certificate answers, the plugin connects no more and Reeve shows a problem. A NAS that
+  made a new certificate or was reset has another one. The repair shows its fingerprint, and once you confirm it the
   plugin goes on.
 - An instance that a version before this check has made remembers the certificate at its first connection after the
   update.

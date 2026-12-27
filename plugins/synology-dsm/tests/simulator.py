@@ -1,20 +1,13 @@
 """Plays a Synology NAS: the login of DSM with sessions, one-time codes and device tokens, and its state."""
 
 import asyncio
-import ssl
-import tempfile
 from collections.abc import Mapping
 from copy import deepcopy
-from datetime import UTC, datetime, timedelta
-from ipaddress import ip_address
-from pathlib import Path
 from typing import Any
 
 from aiohttp import web
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+
+from authority import Made, self_signed
 
 SERIAL = "2140QCR000001"
 CODE = "123456"
@@ -141,7 +134,10 @@ class Nas:
         self.goes_on = asyncio.Event()
         self.goes_on.set()
         self.is_waiting = asyncio.Event()
-        self._tls, self.certificate = _certificate() if is_secure else (None, "")
+        self.redirect: str | None = None
+        """Where it sends whoever signs in."""
+        self.answers_nothing = False
+        self._tls, self.certificate = self_signed("synology") if is_secure else (None, "")
         self._port = 0
 
     async def listen(self) -> None:
@@ -156,6 +152,12 @@ class Nas:
     def take_over(self, other: Nas) -> None:
         """Answers at the address of another one."""
         self._port = other._port
+
+    async def renew(self, made: Made) -> None:
+        """Has another certificate from now on."""
+        await self.close()
+        self._tls, self.certificate = made
+        await self.listen()
 
     async def close(self) -> None:
         await self._runner.cleanup()
@@ -184,11 +186,13 @@ class Nas:
             self.is_waiting.set()
             await self.goes_on.wait()
             fields = dict(request.query) if request.method == "GET" else dict(await request.post())
-            answer = self._result({name: str(value) for name, value in fields.items()})
+            if self.redirect is not None and fields["method"] == "login":
+                return web.Response(status=307, headers={"Location": self.redirect})
+            answer = {} if self.answers_nothing else self._result({name: str(value) for name, value in fields.items()})
         finally:
             self.at_once -= 1
         response = web.json_response(answer)
-        if fields["method"] == "login" and answer["success"]:
+        if fields["method"] == "login" and answer.get("success"):
             response.set_cookie("id", answer["data"]["sid"])
         return response
 
@@ -248,29 +252,3 @@ class Nas:
 
 def _error(code: int) -> dict[str, Any]:
     return {"error": {"code": code}, "success": False}
-
-
-def _certificate() -> tuple[ssl.SSLContext, str]:
-    """A NAS makes its certificate itself. Its fingerprint comes with it."""
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "synology")])
-    now = datetime.now(UTC)
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1))
-        .not_valid_after(now + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), critical=False)
-        .sign(key, hashes.SHA256())
-    )
-    pem = serialization.Encoding.PEM
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    with tempfile.TemporaryDirectory() as directory:
-        chain = Path(directory, "chain.pem")
-        private = key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-        chain.write_bytes(private + certificate.public_bytes(pem))
-        context.load_cert_chain(chain)
-    return context, certificate.fingerprint(hashes.SHA256()).hex()
