@@ -1,0 +1,28 @@
+[project]
+name = "roborock"
+version = "0"
+requires-python = ">=3.14,<3.16"
+dependencies = ["python-roborock==7.26.1", "reeve-plugin==1.15.0", "vacuum-map-parser-roborock==0.1.5"]
+
+[dependency-groups]
+dev = ["aioresponses", "pyright", "pytest>=9", "ruff"]
+
+[tool.reeve.notices]
+aiohttp = "../../notices/aiohttp.txt"
+multidict = "../../notices/multidict.txt"
+protobuf = "../../notices/protobuf.txt"
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux'"]
+override-dependencies = ["pillow; sys_platform == 'never'"]
+
+[tool.pytest]
+filterwarnings = ["error"]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+reportUnknownMemberType = false
+reportUnknownVariableType = false

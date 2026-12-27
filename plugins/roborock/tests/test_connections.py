@@ -1,0 +1,407 @@
+"""The plugin with the real connections of the library: HTTP, MQTT and the port of a vacuum in the home network."""
+
+import asyncio
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
+from datetime import timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock, patch
+
+import reeve
+from reeve.testing import Instance
+from roborock.data import UserData
+from roborock.exceptions import RoborockException
+from roborock.protocol import create_mqtt_params
+from roborock.testing import DyadSimulator, Q10VacuumSimulator
+
+import household
+from cases import RoborockTests
+from main import SIGN_IN_REFUSED
+from simulator import Q7, Cloud, ListeningVacuum, properties
+
+TURN = 30
+LIBRARY = "/site-packages/roborock/"
+
+
+def verb(word: str) -> dict[str, Any]:
+    return {"kind": "Enum", "tokenValue": word}
+
+
+def library_tasks() -> list[str]:
+    """What the library still does in the background."""
+    running: list[Any] = [task.get_coro() for task in asyncio.all_tasks()]
+    return [work.__qualname__ for work in running if LIBRARY in work.cr_code.co_filename]
+
+
+async def until(condition: Callable[[], object]) -> None:
+    async with asyncio.timeout(10):
+        while not condition():  # noqa: ASYNC110
+            await asyncio.sleep(0)
+
+
+class Q10(Q10VacuumSimulator):
+    is_off = False
+    is_stubborn = False
+    """Whether it tells its state and obeys no order."""
+
+    async def _handle_publish(self, message: Any, channel: Any) -> None:
+        if not self.is_stubborn or b'"102"' in message.payload:
+            await super()._handle_publish(message, channel)
+
+
+class ConnectionTests(RoborockTests):
+    async def wired(self, *robots: Any) -> Cloud:
+        for limit in ("rpc.b01_q7_channel", "rpc.a01_channel", "rpc.v1_channel"):
+            self.enterContext(patch(f"roborock.devices.{limit}._TIMEOUT", 0.2))
+        self.enterContext(patch("devices.ANSWER_SECONDS", 0.2))
+        cloud = await self.listen(*robots)
+        cloud.wire()
+        for robot in robots:
+            if isinstance(robot, ListeningVacuum):
+                self.enterContext(patch("roborock.devices.transport.local_channel._PORT", robot.port))
+                self.addAsyncCleanup(robot.hang_up)
+        return cloud
+
+    async def start_wired(self, *robots: Any) -> tuple[Cloud, Instance]:
+        cloud = await self.wired(*robots)
+        return cloud, await self.start_instance(cloud)
+
+    async def give_up_start(self, cloud: Cloud, moment: Callable[[], object]) -> None:
+        """Starts an instance and gives the start up like Reeve once the moment has come."""
+        starting = asyncio.create_task(self.start_instance(cloud))
+        await until(moment)
+        starting.cancel()
+        with suppress(asyncio.CancelledError):
+            await starting
+
+    def assert_quiet(self) -> None:
+        self.assertEqual(library_tasks(), [])
+
+
+class WholeTests(ConnectionTests):
+    async def test_every_kind_of_device_works_over_its_real_connection(self) -> None:
+        values: Any = {214: 60, 215: 120}
+        vacuum, q7, q10 = ListeningVacuum(), Q7(), Q10("q10")
+        cloud, instance = await self.start_wired(vacuum, q7, q10, DyadSimulator("dyad", status=values))
+
+        self.assertEqual({name for name, is_on in self.reeve.online.items() if is_on}, {"vacuum", "q7", "q10", "dyad"})
+        self.assertTrue(vacuum.is_connected)
+        for name in ("vacuum", "q7", "q10"):
+            with self.subTest(device=name):
+                await instance.command(name, {"vacuum.command": verb("start")})
+                self.assertEqual(self.reeve.states[name]["activity"], "cleaning")
+        await self.write(instance, "q10", cleaningMode="mop")
+        self.assertEqual(properties(self.reeve.states["q10"])["cleaningMode"], "mop")
+        self.assertEqual((cloud.broker.sign_ins, cloud.home_requests), (1, 1))
+
+        await instance.stop()
+        self.assert_quiet()
+        await until(lambda: not vacuum.is_connected and not cloud.broker.connections)
+
+
+class StopTests(ConnectionTests):
+    async def test_a_start_that_is_given_up_closes_the_connection_to_a_vacuum_that_was_still_asked(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        robot.was_asked.clear()
+        robot.is_mute = True
+
+        await self.give_up_start(cloud, robot.was_asked.is_set)
+
+        self.assert_quiet()
+        await until(lambda: not robot.is_connected and not cloud.broker.connections)
+
+    async def test_a_start_that_is_given_up_closes_the_connection_to_a_vacuum_that_did_not_greet(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        robot.does_greet = False
+
+        await self.give_up_start(cloud, robot.was_asked.is_set)
+
+        self.assert_quiet()
+        await until(lambda: not robot.is_connected and not cloud.broker.connections)
+
+    async def test_a_closed_broker_is_not_signed_in_to_any_more(self) -> None:
+        cloud = await self.wired()
+        broker = household.Broker(create_mqtt_params(UserData.from_dict(cloud.user_data).rriot), Mock())
+        await broker.close()
+
+        with self.assertRaises(RoborockException):
+            await broker.publish("topic", b"")
+        self.assertEqual(cloud.broker.sign_ins, 0)
+
+    async def test_a_device_that_is_slow_does_not_make_the_start_too_long(self) -> None:
+        robot = Q10("q10")
+        cloud = await self.wired(robot)
+        robot.is_off = True
+
+        with patch("main.START_SECONDS", 0):
+            await self.start_instance(cloud)
+
+        self.assertIn("main: Not all devices answered during the start.", self.log.lines)
+        self.assertFalse(self.reeve.online["q10"])
+
+    async def test_a_stop_closes_the_connection_that_a_new_try_has_just_made(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        robot.is_mute = robot.is_off = True
+        with (
+            patch("roborock.devices.device.START_ATTEMPT_TIMEOUT", timedelta()),
+            patch("roborock.devices.device.MIN_BACKOFF_INTERVAL", timedelta()),
+        ):
+            instance = await self.start_instance(cloud)
+            self.assertIn("Robbie did not answer yet.", (await self.health(instance))["message"])
+            connects = robot.connects
+            await until(lambda: robot.connects > connects + 1 and robot.is_connected)
+            await instance.stop()
+
+        self.assert_quiet()
+        await until(lambda: not robot.is_connected and not cloud.broker.connections)
+
+    async def test_a_start_that_fails_closes_the_connections(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        self.reeve.answer("device.discovered", reeve.HostError("There is no room for more devices.", "LIMIT"))
+
+        with self.assertRaises(reeve.PluginError):
+            await self.start_instance(cloud)
+
+        self.assertEqual(robot.connects, 1)
+        self.assert_quiet()
+        await until(lambda: not robot.is_connected and not cloud.broker.connections)
+        self.assertEqual(self.reeve.asked("connection.release"), [{"resourceId": "account"}])
+
+
+class SilenceTests(ConnectionTests):
+    async def test_a_q10_that_is_off_is_offline_and_takes_no_command(self) -> None:
+        robot = Q10("q10")
+        cloud, instance = await self.start_wired(robot)
+        self.assertTrue(self.reeve.online["q10"])
+
+        robot.is_off = True
+        with self.assertRaisesRegex(reeve.PluginError, "did not confirm the command"):
+            await instance.command("q10", {"vacuum.command": verb("start")})
+        with self.assertRaisesRegex(reeve.PluginError, "did not confirm the command"):
+            await self.write(instance, "q10", cleaningMode="mop")
+        await self.reeve.advance(4 * TURN)
+        self.assertFalse(self.reeve.online["q10"])
+        self.assertEqual(cloud.broker.connections, 1)
+
+        robot.is_off = False
+        await self.reeve.advance(2 * TURN)
+        self.assertTrue(self.reeve.online["q10"])
+
+    async def test_a_q10_that_says_something_by_itself_is_online(self) -> None:
+        robot = Q10("q10")
+        await self.start_wired(robot)
+        robot.is_off = True
+        await self.reeve.advance(4 * TURN)
+        self.assertFalse(self.reeve.online["q10"])
+
+        robot.push_dps({122: 41})
+        await self.reeve.until(lambda: self.reeve.online["q10"])
+        self.assertEqual(self.reeve.states["q10"]["batteryLevel"], 41)
+
+    async def test_a_q10_that_does_not_do_what_it_is_told_fails_the_command(self) -> None:
+        robot = Q10("q10")
+        _, instance = await self.start_wired(robot)
+        robot.is_stubborn = True
+
+        for name in ("start", "pause", "return_to_base"):
+            with self.subTest(verb=name), self.assertRaisesRegex(reeve.PluginError, "did not confirm"):
+                if name == "return_to_base":
+                    robot.status[121] = 5
+                await instance.command("q10", {"vacuum.command": verb(name)})
+        with self.assertRaisesRegex(reeve.PluginError, "did not confirm"):
+            await instance.command("q10", {"vacuum.fanSpeed": {"kind": "OpenEnum", "textValue": "Max plus"}})
+        await instance.command("q10", {"vacuum.command": verb("locate")})
+
+    async def test_a_q7_that_is_off_is_offline_and_takes_no_command(self) -> None:
+        robot: Any = Q7()
+        _, instance = await self.start_wired(robot)
+
+        robot.is_off = True
+        with self.assertRaisesRegex(reeve.PluginError, "did not take the command"):
+            await instance.command("q7", {"vacuum.command": verb("start")})
+        await self.reeve.advance(4 * TURN)
+        self.assertFalse(self.reeve.online["q7"])
+
+    async def test_a_device_that_is_missed_is_named(self) -> None:
+        robot: Any = Q7()
+        _, instance = await self.start_wired(robot, Q10("q10"))
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+        robot.is_off = True
+        await self.reeve.advance(6 * TURN)
+        self.assertEqual(await self.health(instance), {"status": "Degraded", "message": "Seven does not answer."})
+        self.assertEqual(self.log.lines.count("devices: Seven does not answer."), 1)
+        robot.is_off = False
+        await self.reeve.advance(2 * TURN)
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+
+class RefusalTests(ConnectionTests):
+    async def test_a_refused_sign_in_is_not_repeated_with_every_question(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot, Q7())
+        instance = await self.start_instance(cloud)
+        await instance.stop()
+        cloud.broker.does_accept = False
+        cloud.broker.sign_ins = 0
+        with self.at() as clock:
+            await self.start_instance(cloud)
+            self.assertTrue(self.reeve.online["vacuum"])
+            await self.reeve.until(lambda: self.reeve.asked("issue.raise"))
+
+            await robot.hang_up()
+            await until(lambda: not robot.is_connected)
+            for _ in range(20):
+                await self.reeve.advance(TURN)
+            self.assertFalse(self.reeve.online["vacuum"])
+            self.assertEqual(cloud.broker.sign_ins, 1)
+
+            cloud.broker.does_accept = True
+            clock.now = household.REFUSAL_PAUSE_SECONDS - 1
+            await self.reeve.advance(2 * TURN)
+            self.assertEqual(cloud.broker.sign_ins, 1)
+            cleared = len(self.reeve.asked("issue.clear"))
+            clock.now += 1
+            await self.reeve.advance(4 * TURN)
+            self.assertEqual(cloud.broker.sign_ins, 2)
+            self.assertTrue(self.reeve.online["vacuum"])
+            self.assertEqual(self.reeve.asked("issue.clear")[cleared:], [{"code": SIGN_IN_REFUSED}])
+
+    @contextmanager
+    def at(self) -> Generator[Any]:
+        """The clock of the pause."""
+        clock = SimpleNamespace(now=0.0)
+        with patch.object(household, "time", SimpleNamespace(monotonic=lambda: clock.now)):
+            yield clock
+
+
+class FirstStartTests(ConnectionTests):
+    async def test_the_devices_are_known_after_a_start_that_was_given_up(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        robot.is_mute = True
+        await self.give_up_start(cloud, robot.was_asked.is_set)
+
+        robot.is_mute = False
+        with cloud.forget_requests():
+            await self.start_instance(cloud)
+
+        self.assertTrue(self.reeve.online["vacuum"])
+        self.assertEqual(cloud.home_requests, 1)
+
+    async def test_a_question_for_the_devices_that_was_given_up_is_asked_again(self) -> None:
+        cloud = await self.wired(Q7())
+        cloud.does_hang = True
+        await self.give_up_start(cloud, lambda: cloud.home_requests)
+
+        cloud.does_hang = False
+        with cloud.forget_requests():
+            await self.start_instance(cloud)
+
+        self.assertTrue(self.reeve.online["q7"])
+
+
+class CopyTests(ConnectionTests):
+    async def test_a_second_copy_asks_nothing(self) -> None:
+        cloud = await self.wired(Q7())
+        self.reeve.answer("connection.acquire", {"held": False})
+
+        with self.assertRaisesRegex(reeve.PluginError, "Another copy"):
+            await self.start_instance(cloud)
+
+        self.assertEqual((cloud.home_requests, cloud.broker.sign_ins), (0, 0))
+        self.assertEqual(self.reeve.asked("connection.release"), [])
+
+    async def test_a_copy_that_loses_the_account_lets_go_and_takes_it_back_later(self) -> None:
+        cloud, instance = await self.start_wired(Q7())
+        self.reeve.answer("connection.acquire", {"held": False})
+
+        await instance.call("connection.lost", {"resourceId": "account"})
+        self.assert_quiet()
+        await until(lambda: not cloud.broker.connections)
+        await self.reeve.advance(4 * TURN)
+        self.assertFalse(self.reeve.online["q7"])
+        self.assertIn("Another copy", (await self.health(instance))["message"])
+        self.assertEqual(cloud.broker.sign_ins, 1)
+
+        self.reeve.answer("connection.acquire", {"held": True})
+        await self.reeve.advance(2 * TURN)
+        self.assertTrue(self.reeve.online["q7"])
+        self.assertEqual(cloud.home_requests, 1)
+
+
+class OddAnswerTests(ConnectionTests):
+    async def test_a_vacuum_that_cannot_be_understood_is_tried_again_and_leaves_the_others_alone(self) -> None:
+        robot = ListeningVacuum()
+        robot.custom_handlers["get_network_info"] = Mock(return_value={"ssid": "home"})
+        with patch("roborock.devices.device.MIN_BACKOFF_INTERVAL", timedelta()):
+            _, instance = await self.start_wired(robot, Q7())
+            self.assertEqual([name for name, is_on in self.reeve.online.items() if is_on], ["q7"])
+            self.assertEqual((await self.health(instance))["message"], "Robbie did not answer yet.")
+
+            del robot.custom_handlers["get_network_info"]
+            await self.reeve.until(lambda: self.reeve.online.get("vacuum"))
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+    async def test_a_state_that_cannot_be_told_takes_only_its_device_offline(self) -> None:
+        robot = Q7()
+        _, instance = await self.start_wired(robot, Q10("q10"))
+        with patch("devices.Q7Vacuum.values", side_effect=TypeError("odd")):
+            await self.reeve.advance(2 * TURN)
+            self.assertEqual([name for name, is_on in self.reeve.online.items() if is_on], ["q10"])
+            message = "Seven gave an answer that the plugin does not understand."
+            self.assertEqual(await self.health(instance), {"status": "Degraded", "message": message})
+        await self.reeve.advance(2 * TURN)
+        self.assertTrue(self.reeve.online["q7"])
+
+    async def test_odd_values_of_a_vacuum_leave_the_others_alone(self) -> None:
+        answers: list[tuple[str, Any]] = [
+            ("get_status", {"state": "nonsense"}),
+            ("get_status", [{"battery": {}, "clean_time": "long", "state": 8}]),
+            ("get_consumable", [{"main_brush_work_time": "long"}]),
+            ("app_get_init_status", [{"new_feature_info": "none"}]),
+            ("get_clean_summary", "nonsense"),
+        ]
+        for method, answer in answers:
+            with self.subTest(method=method, answer=answer):
+                self.storage.clear()
+                robot = ListeningVacuum()
+                robot.custom_handlers[method] = Mock(return_value=answer)
+                _, instance = await self.start_wired(robot, Q7())
+                await self.reeve.advance(4 * TURN)
+                self.assertTrue(self.reeve.online["q7"])
+                await instance.stop()
+                self.assert_quiet()
+
+    async def test_an_error_code_that_is_not_known_is_no_success(self) -> None:
+        values: Any = {214: 60, 215: 120}
+        robot = DyadSimulator("dyad", status=values)
+        await self.start(robot)
+
+        for code, text in {20001: "water_level_sensor_stuck", 4711: "unknown", 0: "none"}.items():
+            with self.subTest(code=code):
+                robot.push_dps({216: code})
+                await self.reeve.until(lambda text=text: properties(self.reeve.states["dyad"])["error"] == text)
+
+
+class RoomTests(ConnectionTests):
+    async def test_a_room_without_a_name_is_not_asked_for_at_every_start(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        cloud.nameless = {18}
+
+        for _ in range(8):
+            with cloud.forget_requests():
+                instance = await self.start_instance(cloud)
+            self.assertEqual(
+                self.reeve.devices["vacuum"]["selectedAreas"]["allowedValues"], ["Kitchen", "Living room", "Room 18"]
+            )
+            await instance.stop()
+
+        self.assertEqual((cloud.home_requests, cloud.room_requests), (2, 1))

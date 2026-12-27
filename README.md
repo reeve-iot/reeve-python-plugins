@@ -14,6 +14,7 @@ integrations and keep the device library of the integration they come from.
 | [`hue`](plugins/hue/README.md) | Philips Hue lights, rooms, scenes, plugs, buttons and sensors on a Hue Bridge | 3.14 and 3.15 |
 | [`synology-dsm`](plugins/synology-dsm/README.md) | The load, temperature, volumes, disks and updates of a Synology NAS | 3.14 and 3.15 |
 | [`shelly`](plugins/shelly/README.md) | Shelly relays, plugs, lights, covers, inputs, meters and sensors of generation 2 and later | 3.14 and 3.15 |
+| [`roborock`](plugins/roborock/README.md) | Roborock robot vacuums, and the readings of its wet and dry vacuums, washing machines and dryers | 3.14 and 3.15 |
 
 A plugin runs in a plugin pool whose setting Python gives it a version the plugin accepts. Every plugin has versions of
 its own, listed in the [changelog](CHANGELOG.md).
