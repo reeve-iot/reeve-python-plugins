@@ -1,4 +1,4 @@
-This package is shipped in a modified form: the directory roborock/map, which reads and draws maps, was left out.
-The plugin shows no maps, and the file b01_q10_map_parser.py in it refers to a project under GPL-3.0-or-later, from
-which this repository uses nothing. The module maps.py of the plugin takes the place of the directory. No other file of
-the package was changed.
+This package is shipped in a modified form: the directory roborock/map, which reads and draws maps, was left out. The
+plugin shows no maps, and the file b01_q10_map_parser.py in it refers to a project under GPL-3.0-or-later, from which
+this repository uses nothing. The module maps.py of the plugin takes the place of the directory. The RECORD of the
+package no longer lists the files of the directory. Nothing else in the package was changed.

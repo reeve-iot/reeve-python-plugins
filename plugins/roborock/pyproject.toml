@@ -11,7 +11,6 @@ dev = ["aioresponses", "pyright", "pytest>=9", "ruff"]
 aiohttp = "../../notices/aiohttp.txt"
 python-roborock = "../../notices/python-roborock.txt"
 multidict = "../../notices/multidict.txt"
-protobuf = "../../notices/protobuf.txt"
 yarl = "../../notices/yarl.txt"
 
 [tool.leave-out.python-roborock]
@@ -32,11 +31,12 @@ files = [
     "proto/b01_scmap_pb2.py",
     "room_colors.py",
 ]
+marks = ["lz4_block_decompress", "_infer_layout", "_parse_rooms"]
 
 [tool.uv]
 package = false
 environments = ["sys_platform == 'linux'"]
-override-dependencies = ["pillow; sys_platform == 'never'"]
+override-dependencies = ["pillow; sys_platform == 'never'", "protobuf; sys_platform == 'never'"]
 
 [tool.pytest]
 filterwarnings = ["error"]
