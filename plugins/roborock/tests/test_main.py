@@ -150,13 +150,14 @@ class RequestTests(RoborockTests):
         for _ in range(4):
             with cloud.forget_requests():
                 instance = await self.start_instance(cloud)
-            await self.reeve.advance(DAILY_REQUESTS / 2 * TURN)
+            await self.reeve.advance(4 * TURN)
             self.assertIn("cannot store", (await self.health(instance))["message"])
             await instance.stop()
         self.assertEqual((cloud.home_requests, dict(self.reeve.devices)), (0, {}))
 
         with cloud.forget_requests():
             instance = await self.start_instance(cloud)
+            await self.reeve.advance(DAILY_REQUESTS * TURN)
             self.reeve.answer("storage.put", self._put)
             await self.reeve.advance(TURN)
         self.assertEqual(cloud.home_requests, 1)
