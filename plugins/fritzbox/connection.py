@@ -12,7 +12,7 @@ import logging
 import ssl
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, suppress
-from typing import Any, override
+from typing import Any, cast, override
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
@@ -27,6 +27,8 @@ from urllib3.exceptions import InsecureRequestWarning
 from certificates import Certificate, accept, fields_of, look, remembered_in
 
 REQUEST_SECONDS = 20
+CONNECT_SECONDS = 3
+"""For each address of a name, as one of them can be silent."""
 TIMEOUT_SECONDS = 25
 SIGN_OUT_SECONDS = 2
 
@@ -117,7 +119,7 @@ class Box:
             self.user,
             configuration["password"],
             ssl_verify=is_certificate_checked,
-            timeout=REQUEST_SECONDS,
+            timeout=cast("Any", (CONNECT_SECONDS, REQUEST_SECONDS)),
         )
         self._turn = asyncio.Lock()
         self._thread: asyncio.Task[Any] | None = None

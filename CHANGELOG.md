@@ -62,6 +62,7 @@ yet is under `## <plugin> Unreleased`.
   at the first connection of an instance that exists already, and signs in to no other device. By
   itself it accepts only the renewal of a certificate that a public authority signed. A repair confirms any other new
   certificate. The connection then uses no proxy.
+- A name of the box with an address that does not answer no longer keeps the plugin from the other addresses.
 
 ## hue Unreleased
 

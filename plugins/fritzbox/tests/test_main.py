@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import socket
 import ssl
 import time
 import unittest
@@ -11,12 +12,14 @@ from unittest.mock import patch
 import reeve
 from reeve.testing import Harness, Instance
 
+import certificates
 import connection
 import simulator
 from authority import Authority, Made, self_signed
 from main import CERTIFICATE_CHANGED, LOGIN_REFUSED, SIGN_IN, TRUST, FritzBox
 
 ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
+OTHER_ADDRESS = "127.0.0.2"
 PLUG, OTHER_PLUG = "08761 0000002", "08761 0000003"
 TURN_OFF = {"outlet.channels[0].isOn": False}
 REDACTED = "***REDACTED***"
@@ -602,6 +605,51 @@ class RenewalTests(CertificateHelpers):
                     await self.reeve.advance(3 * 30)
                     self.assertEqual(len(self.reeve.asked("settings.config.save")), saves)
                     await instance.stop()
+
+    def silent(self, port: int) -> None:
+        """An address that answers nothing: its queue is full, so that no connection is made or refused."""
+        server = socket.socket()
+        self.addCleanup(server.close)
+        server.bind((OTHER_ADDRESS, port))
+        server.listen(0)
+        for _ in range(2):
+            waiting = socket.socket()
+            self.addCleanup(waiting.close)
+            waiting.setblocking(False)
+            waiting.connect_ex((OTHER_ADDRESS, port))
+
+    async def test_a_name_with_two_addresses_of_which_one_does_not_answer(self) -> None:
+        for order in (("127.0.0.1", OTHER_ADDRESS), (OTHER_ADDRESS, "127.0.0.1")):
+            for is_silent in (False, True):
+                with self.subTest(order=order, is_silent=is_silent):
+                    await self.assert_renewed_and_told(order, is_silent=is_silent)
+
+    async def assert_renewed_and_told(self, order: tuple[str, str], *, is_silent: bool) -> None:
+        def addresses(host: str, port: int, *_: Any, **__: Any) -> list[Any]:
+            self.assertEqual(host, "box.example")
+            kind = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "")
+            return [(*kind, (address, port)) for address in order]
+
+        box, stored = await self.prepare(self.authority.signed("box.example"))
+        stored["host"] = stored["host"].replace("127.0.0.1", "box.example")
+        if is_silent:
+            self.silent(int(stored["host"].rpartition(":")[2]))
+        with (
+            patch("socket.getaddrinfo", addresses),
+            patch.object(certificates, "FIRST_SECONDS", 0.1),
+            patch.object(certificates, "SECONDS", 3600),
+            patch.object(connection, "CONNECT_SECONDS", 0.2),
+        ):
+            instance = await self.start_unchecked(box, host=stored["host"])
+            await box.renew(self.authority.signed("box.example"))
+            await self.reeve.advance(30)
+            self.assertTrue(self.reeve.online[PLUG])
+            self.assertEqual(stored["certificate"], box.certificate)
+
+            await box.renew(self_signed("box.example"))
+            await self.reeve.advance(30)
+            self.assertIn("another certificate", (await self.health(instance))["message"])
+            await instance.stop()
 
     async def test_no_other_certificate_is_a_renewal(self) -> None:
         stranger = Authority()
