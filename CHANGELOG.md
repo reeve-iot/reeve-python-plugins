@@ -23,63 +23,63 @@ yet is under `## <plugin> Unreleased`.
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## wled Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## wiz Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## homewizard Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## webostv Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## fritzbox Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## hue Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## synology-dsm Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## shelly Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
 
 ## webostv 1.0.1 - 2026-12-26
 

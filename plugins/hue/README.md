@@ -9,6 +9,8 @@ It is a port of the Home Assistant integration `hue` and uses the same library,
 It works with bridges that have API v2: the square Hue Bridge with current software, and the Hue Bridge Pro. The old
 round bridge has only API v1 and is refused.
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 Enter the IP address or name of the bridge. Reeve suggests the plugin for a bridge that its mDNS discovery finds, and

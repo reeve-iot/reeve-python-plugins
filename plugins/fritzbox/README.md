@@ -7,6 +7,8 @@ Devices that you add to the box or remove from it follow by themselves.
 It is a port of the Home Assistant integration `fritzbox` and uses the same library,
 [`pyfritzhome`](https://github.com/hthiery/python-fritzhome).
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 Reeve finds a FRITZ!Box in the network by itself. Create a user for Reeve in the box under **System > FRITZ!Box Users**

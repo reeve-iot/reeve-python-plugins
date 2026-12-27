@@ -7,6 +7,8 @@ sleep as long as before.
 It is a port of the Home Assistant integration `synology_dsm` and uses the same library,
 [`py-synologydsm-api`](https://github.com/mib1185/py-synologydsm-api).
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 Reeve suggests the plugin for a NAS that its SSDP discovery finds, and enters the address.

@@ -13,6 +13,8 @@ app, can change at any time, and Roborock may cut the access of Reeve or of your
 which has none for a Q7 with a model name that contains `sc`. For such a Q7 the tests use messages made up after the
 test data of the library and of Home Assistant, so expect it to be the least reliable.
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 You need an account of the Roborock app in which the devices are set up. An account of the Mi Home app does not work.
