@@ -168,6 +168,7 @@ class Box:
         self.goes_on.set()
         self.is_waiting = asyncio.Event()
         self.port = 0
+        self._tls, self.certificate = _certificate() if self.is_secure else (None, "")
         self._count = 0
         self._server: asyncio.Server | None = None
         self._connections: set[asyncio.StreamWriter] = set()
@@ -181,8 +182,7 @@ class Box:
         return {"host": self.address, "username": self.user, "password": self.password}
 
     async def listen(self) -> None:
-        context = _certificate() if self.is_secure else None
-        self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port, ssl=context)
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port, ssl=self._tls)
         self.port = self._server.sockets[0].getsockname()[1]
 
     async def close(self) -> None:
@@ -350,8 +350,8 @@ def _color_defaults() -> bytes:
     return tostring(defaults)
 
 
-def _certificate() -> ssl.SSLContext:
-    """A box makes its certificate itself."""
+def _certificate() -> tuple[ssl.SSLContext, str]:
+    """A box makes its certificate itself. Its fingerprint comes with it."""
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fritz.box")])
     names: Sequence[x509.GeneralName] = [x509.IPAddress(ip_address("127.0.0.1"))]
@@ -374,4 +374,4 @@ def _certificate() -> ssl.SSLContext:
         private = key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
         chain.write_bytes(private + certificate.public_bytes(pem))
         context.load_cert_chain(chain)
-    return context
+    return context, certificate.fingerprint(hashes.SHA256()).hex()

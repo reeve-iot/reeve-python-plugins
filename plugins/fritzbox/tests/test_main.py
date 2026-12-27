@@ -12,12 +12,22 @@ from reeve.testing import Harness, Instance
 
 import connection
 import simulator
-from main import LOGIN_REFUSED, SIGN_IN, FritzBox
+from main import CERTIFICATE_CHANGED, LOGIN_REFUSED, SIGN_IN, TRUST, FritzBox
 
 ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
 PLUG, OTHER_PLUG = "08761 0000002", "08761 0000003"
 TURN_OFF = {"outlet.channels[0].isOn": False}
 REDACTED = "***REDACTED***"
+INFO = {
+    "scope": "Instance",
+    "replicaId": "one",
+    "isMultiReplica": False,
+    "grantedPermissions": ["settings"],
+    "allDeviceTypes": True,
+    "deviceTypes": [],
+    "services": [],
+    "instanceId": ID,
+}
 
 
 class Log(logging.Handler):
@@ -225,10 +235,118 @@ class CertificateTests(MainTests):
 
         await self.assert_does_not_start(box, "certificate")
         self.assertEqual(box.asked, 0)
-        await self.start(box, verifyCertificate=False)
+        await self.start(box, verifyCertificate=False, certificate=box.certificate)
 
         self.assertTrue(self.reeve.online[PLUG])
-        self.assertIn(f"main: The certificate of the FRITZ!Box at {box.address} is not checked", self.log.lines)
+
+    async def replaced(self, box: simulator.Box, instance: Instance | None = None) -> simulator.Box:
+        """Another device with a certificate of its own takes the address of the box."""
+        await box.close()
+        other = simulator.Box(devices=[simulator.plug()], is_secure=True)
+        other.port = box.port
+        self.boxes.append(other)
+        await other.listen()
+        self.addAsyncCleanup(other.close)
+        if instance is not None:
+            await self.reeve.advance(30)
+        return other
+
+    async def trust(self, instance: Instance | None, step: str, **answers: str) -> Any:
+        request = {"repairFlowId": TRUST, "flowId": "p0Lw_1aa", "userId": ID, "pluginInstanceId": ID, "issueId": ID}
+        request |= {"stepId": step, "answers": answers, "priorStepAnswers": {}}
+        return await (instance or self.reeve).call("repair_flow.submit", request)
+
+    def saved(self, box: simulator.Box, **changes: str) -> dict[str, str]:
+        saved = {**box.configuration, "verifyCertificate": "False", **changes}
+        self.reeve.answer("settings.config.get", {"config": saved})
+        return saved
+
+    async def start_unchecked(self, box: simulator.Box, certificate: str | None) -> Instance:
+        return await self.start(box, verifyCertificate=False, certificate=certificate)
+
+    async def test_a_device_with_another_certificate_gets_no_answer_to_a_login(self) -> None:
+        box = await self.listen(is_secure=True)
+        instance = await self.start_unchecked(box, box.certificate)
+
+        other = await self.replaced(box, instance)
+        online, health = self.reeve.online[PLUG], await self.health(instance)
+        [issue] = self.reeve.asked("issue.raise")
+        await other.close()
+        await box.listen()
+        await self.reeve.advance(30)
+
+        self.assertEqual((other.asked, online), (0, False))
+        self.assertIn("another certificate", health["message"])
+        self.assertEqual((issue["code"], issue["repairFlowId"]), (CERTIFICATE_CHANGED, TRUST))
+        self.assertTrue(self.reeve.online[PLUG])
+        self.assertIn({"code": CERTIFICATE_CHANGED}, self.reeve.asked("issue.clear"))
+
+    async def test_a_new_certificate_is_trusted_once_it_is_confirmed(self) -> None:
+        box = await self.listen(is_secure=True)
+        saved = self.saved(box, certificate=box.certificate)
+        instance = await self.start_unchecked(box, box.certificate)
+        other = await self.replaced(box, instance)
+
+        ready = await instance.call("repair_flow.start", {"repairFlowId": TRUST})
+        form = await self.trust(instance, ready["id"])
+        [field] = form["step"]["fields"]
+        self.assertEqual((field["defaultValue"], other.asked), (other.certificate, 0))
+        done = await self.trust(instance, form["step"]["id"], certificate=field["defaultValue"])
+
+        self.assertEqual(done["kind"], "Finish")
+        [request] = self.reeve.asked("settings.config.save")
+        self.assertEqual(request["config"], saved | {"certificate": other.certificate})
+        self.assertEqual(request["sensitiveFieldNames"], ["password"])
+        self.assertTrue(self.reeve.online[PLUG])
+
+    async def test_a_new_certificate_is_confirmed_without_the_instance(self) -> None:
+        box = await self.listen(is_secure=True)
+        self.saved(box, certificate="ab" * 32)
+        await self.assert_does_not_start(box, "another certificate", verifyCertificate=False, certificate="ab" * 32)
+        self.assertEqual(box.asked, 0)
+
+        form = await self.trust(None, "ready")
+        wrong = await self.trust(None, form["step"]["id"], certificate="no")
+        done = await self.trust(None, form["step"]["id"], certificate=form["step"]["fields"][0]["defaultValue"])
+
+        self.assertEqual((wrong["kind"], done["kind"]), ("Retry", "Finish"))
+        self.assertEqual(self.reeve.asked("settings.config.save")[-1]["config"]["certificate"], box.certificate)
+
+    async def test_an_instance_from_before_the_update_remembers_the_certificate(self) -> None:
+        box = await self.listen(is_secure=True)
+        saved = self.saved(box)
+        self.reeve.answer("host.info", INFO)
+        self.reeve.answer("settings.config.save", reeve.HostError("The settings are away.", "INTERNAL"))
+        instance = await self.start_unchecked(box, None)
+        self.assertTrue(self.reeve.online[PLUG])
+        self.reeve.answer("settings.config.save", {})
+        await self.reeve.advance(60)
+
+        requests = self.reeve.asked("settings.config.save")
+        self.assertEqual([request["config"] for request in requests], 2 * [saved | {"certificate": box.certificate}])
+        other = await self.replaced(box, instance)
+        self.assertEqual(other.asked, 0)
+
+    async def test_a_device_that_refuses_the_login_is_not_remembered(self) -> None:
+        box = await self.listen(is_secure=True)
+        await self.assert_does_not_start(box, "does not accept", verifyCertificate=False, password="wrong")
+        self.assertEqual(self.reeve.asked("settings.config.save"), [])
+
+    async def test_a_new_login_goes_only_to_the_box_that_is_known(self) -> None:
+        box = await self.listen(is_secure=True)
+        self.saved(box, certificate=box.certificate)
+        answers = box.configuration | {"verifyCertificate": False}
+        configured = answers | {"certificate": box.certificate, "password": REDACTED}
+        other = await self.replaced(box)
+
+        request = {"flowId": "Kq3x-Zw81", "userId": ID, "stepId": "box", "answers": answers}
+        prior = {"priorStepAnswers": {"__options_flow_prior__": configured}}
+        edited = await self.reeve.call("config_flow.submit", request | prior)
+        request = {"repairFlowId": SIGN_IN, "flowId": "p0Lw_1aa", "userId": ID, "pluginInstanceId": ID, "issueId": ID}
+        request |= {"stepId": "login", "answers": {"username": box.user, "password": box.password}}
+        repaired = await self.reeve.call("repair_flow.submit", request | {"priorStepAnswers": {}})
+
+        self.assertEqual((edited["kind"], repaired["kind"], other.asked), ("Retry", "Retry", 0))
 
     async def test_a_box_without_https_is_told(self) -> None:
         box = await self.listen()
@@ -341,6 +459,8 @@ class ConfigFlowTests(MainTests):
 
         self.assertEqual(new, {"kind": "Retry", "message": "Enter the password of the user."})
         self.assertEqual(known, {"kind": "Finish", "finalConfig": answers | {"password": REDACTED}})
+        configured = box.configuration | {"password": REDACTED, "certificate": "ab" * 32}
+        self.assertEqual((await self.submit(answers, configured=configured))["finalConfig"]["certificate"], "ab" * 32)
         self.assertEqual(box.asked, 0)
 
     async def test_the_check_of_the_certificate_can_be_turned_off(self) -> None:
@@ -352,3 +472,4 @@ class ConfigFlowTests(MainTests):
         self.assertEqual(checked["kind"], "Retry")
         self.assertIn("turn the check off", checked["message"])
         self.assertEqual(unchecked["kind"], "Finish")
+        self.assertEqual(unchecked["finalConfig"]["certificate"], box.certificate)

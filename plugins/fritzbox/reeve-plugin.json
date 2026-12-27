@@ -18,7 +18,8 @@
         { "name": "host", "label": "Address", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "The name or IP address of the FRITZ!Box, usually fritz.box. Put https:// before it for an encrypted connection.", "options": null },
         { "name": "username", "label": "User name", "type": "Text", "required": true, "sensitive": false, "defaultValue": null, "description": "A user of the FRITZ!Box who has the right Smart Home.", "options": null },
         { "name": "password", "label": "Password", "type": "Password", "required": true, "sensitive": true, "defaultValue": null, "description": null, "options": null },
-        { "name": "verifyCertificate", "label": "Check the certificate", "type": "Boolean", "required": false, "sensitive": false, "defaultValue": "true", "description": "Only for an address with https://. A FRITZ!Box makes its certificate itself, which no check accepts. With the check off the connection is encrypted, but another device could pose as the FRITZ!Box.", "options": null }
+        { "name": "verifyCertificate", "label": "Check the certificate", "type": "Boolean", "required": false, "sensitive": false, "defaultValue": "true", "description": "Only for an address with https://. A FRITZ!Box makes its certificate itself, which no check accepts. With the check off Reeve remembers the certificate and accepts no other one.", "options": null },
+        { "name": "certificate", "label": "Certificate", "type": "Text", "required": false, "sensitive": false, "defaultValue": null, "description": "The SHA-256 fingerprint of the certificate that the box had at the setup. Only with https:// and the check off.", "options": null }
       ],
       "discoveryMatchers": [
         { "type": "ssdp", "criteria": { "serviceType": "urn:schemas-upnp-org:device:fritzbox:1" }, "prefill": { "host": "$candidate.metadata.address" } }

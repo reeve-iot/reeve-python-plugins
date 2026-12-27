@@ -26,10 +26,16 @@ not go on trying a refused password, and it tries no login while the box blocks 
 With an address like `fritz.box` the connection is plain HTTP. The password itself is never sent, only an answer that
 the box can check with it.
 
-With `https://fritz.box` the connection is encrypted. A FRITZ!Box makes its certificate itself, so the check of the
-certificate fails and the plugin does not connect until you turn the check off. The connection is encrypted then too,
-but another device in the network could pose as the box. Leave the check on when your box has a certificate of a public
-authority, such as one for its MyFRITZ! name.
+With `https://fritz.box` the connection is encrypted. Leave the check on when your box has a certificate of a public
+authority, such as one for its MyFRITZ! name. Otherwise the FRITZ!Box makes its certificate itself, which no check
+accepts. Then turn the check off: the plugin remembers the certificate that the box has at the setup and signs in only
+to a device that has it.
+
+- Nothing proves who answers during the setup itself. Set the box up in a network you trust.
+- When a device with another certificate answers, the plugin connects no more and Reeve shows a problem. A box that was
+  reset can have a new one. The repair shows its fingerprint, and once you confirm it the plugin goes on.
+- An instance that a version before this check has made remembers the certificate at its first connection after the
+  update.
 
 ## What is ported
 
