@@ -6,17 +6,18 @@ from contextlib import contextmanager, suppress
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import reeve
 from reeve.testing import Instance
-from roborock.data import UserData
+from roborock.data import HomeDataRoom, UserData
 from roborock.exceptions import RoborockException
 from roborock.protocol import create_mqtt_params
 from roborock.testing import DyadSimulator, Q10VacuumSimulator
 
 import household
 from cases import RoborockTests
+from connection import HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS, Store
 from main import SIGN_IN_REFUSED
 from simulator import Q7, Cloud, ListeningVacuum, properties
 
@@ -306,6 +307,24 @@ class FirstStartTests(ConnectionTests):
 
         self.assertTrue(self.reeve.online["q7"])
 
+    async def test_a_question_that_is_given_up_every_time_ends(self) -> None:
+        cloud = await self.wired(Q7())
+        cloud.does_hang = True
+        for number in range(1, UNANSWERED_REQUESTS + 1):
+            with cloud.forget_requests():
+                await self.give_up_start(cloud, lambda number=number: cloud.home_requests == number)
+
+        cloud.does_hang = False
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+        self.assertEqual(cloud.home_requests, UNANSWERED_REQUESTS)
+        self.assertIn("asks again 40 minutes after", (await self.health(instance))["message"])
+
+        cloud.now += HOME_INTERVAL_SECONDS
+        with cloud.forget_requests():
+            await self.reeve.advance(TURN)
+        self.assertTrue(self.reeve.online["q7"])
+
 
 class CopyTests(ConnectionTests):
     async def test_a_second_copy_asks_nothing(self) -> None:
@@ -405,3 +424,46 @@ class RoomTests(ConnectionTests):
             await instance.stop()
 
         self.assertEqual((cloud.home_requests, cloud.room_requests), (2, 1))
+
+    async def test_names_of_rooms_that_two_vacuums_lack_are_asked_for_once(self) -> None:
+        store = Store(Mock(storage_put=AsyncMock()), "account")
+
+        async def answer() -> list[HomeDataRoom]:
+            await asyncio.sleep(0)
+            return [HomeDataRoom(4711, "Attic")]
+
+        ask = AsyncMock(side_effect=answer)
+
+        answers = await asyncio.gather(store.rooms("home", ask), store.rooms("home", ask))
+
+        self.assertEqual([[room.name for room in rooms] for rooms in answers], [["Attic"], ["Attic"]])
+        self.assertEqual(ask.await_count, 1)
+
+    async def test_names_of_rooms_are_not_asked_for_when_that_cannot_be_stored(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        robot.custom_handlers["get_room_mapping"] = Mock(return_value=[[16, "2362048"], [19, "4711"]])
+        self.reeve.answer("storage.put", reeve.HostError("The storage is away.", "STORAGE_UNAVAILABLE"))
+
+        for _ in range(4):
+            with cloud.forget_requests():
+                instance = await self.start_instance(cloud)
+            rooms = self.reeve.devices["vacuum"]["selectedAreas"]["allowedValues"]
+            self.assertEqual(rooms, ["Kitchen", "Room 19"])
+            await instance.stop()
+        self.assertEqual(cloud.room_requests, 0)
+
+    async def test_names_of_rooms_that_were_not_answered_are_asked_for_again(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        robot.custom_handlers["get_room_mapping"] = Mock(return_value=[[16, "2362048"], [19, "4711"]])
+        cloud.does_hang = True
+        with cloud.forget_requests():
+            await self.give_up_start(cloud, lambda: cloud.home_requests == 2)
+
+        cloud.does_hang = False
+        with cloud.forget_requests():
+            await self.start_instance(cloud)
+        self.assertEqual(cloud.room_requests, 1)

@@ -7,12 +7,13 @@ from roborock.data import UserData
 from roborock.exceptions import RoborockException
 
 from cases import RoborockTests
-from connection import HOME_INTERVAL_SECONDS
+from connection import HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS
 from main import SIGN_IN, SIGN_IN_REFUSED
 from simulator import CODE, EMAIL, Unreached, Vacuum
 
 ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
 TURN = 30
+STORAGE_AWAY = reeve.HostError("The storage is away.", "STORAGE_UNAVAILABLE")
 
 
 class SetupTests(RoborockTests):
@@ -143,20 +144,58 @@ class RequestTests(RoborockTests):
         self.assertTrue(self.reeve.online["vacuum"])
         self.assertEqual(await self.health(instance), {"status": "Healthy"})
 
-    async def test_a_storage_that_fails_later_does_no_harm(self) -> None:
+    async def test_a_storage_that_cannot_be_written_does_not_lift_the_limit(self) -> None:
+        self.reeve.answer("storage.put", STORAGE_AWAY)
         cloud = await self.listen(Vacuum())
-        asked: list[Any] = []
+        for _ in range(4):
+            with cloud.forget_requests():
+                instance = await self.start_instance(cloud)
+            await self.reeve.advance(4 * TURN)
+            self.assertIn("cannot store", (await self.health(instance))["message"])
+            await instance.stop()
+        self.assertEqual((cloud.home_requests, dict(self.reeve.devices)), (0, {}))
 
-        def put(request: Any) -> None:
-            if asked:
-                raise reeve.HostError("The storage is away.", "STORAGE_UNAVAILABLE")
-            asked.append(request)
-
-        self.reeve.answer("storage.put", put)
-        instance = await self.start_instance(cloud)
-
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+            self.reeve.answer("storage.put", self._put)
+            await self.reeve.advance(TURN)
+        self.assertEqual(cloud.home_requests, 1)
         self.assertTrue(self.reeve.online["vacuum"])
         self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+    async def test_the_known_devices_work_with_a_storage_that_cannot_be_written(self) -> None:
+        cloud, instance = await self.start(Vacuum())
+        await instance.stop()
+        cloud.now += HOME_INTERVAL_SECONDS
+        self.reeve.answer("storage.put", STORAGE_AWAY)
+
+        for _ in range(4):
+            with cloud.forget_requests():
+                instance = await self.start_instance(cloud)
+            self.assertTrue(self.reeve.online["vacuum"])
+            self.assertEqual(await self.health(instance), {"status": "Healthy"})
+            await instance.stop()
+        self.assertEqual(cloud.home_requests, 1)
+
+    async def test_a_storage_that_fails_after_the_question_leaves_the_limit(self) -> None:
+        cloud = await self.listen(Vacuum())
+        for _ in range(8):
+            written: list[Any] = []
+
+            def put(request: Any, written: list[Any] = written) -> None:
+                if written:
+                    raise STORAGE_AWAY
+                written.append(request)
+                self._put(request)
+
+            self.reeve.answer("storage.put", put)
+            with cloud.forget_requests():
+                instance = await self.start_instance(cloud)
+            await self.reeve.advance(4 * TURN)
+            await instance.stop()
+        self.assertEqual(cloud.home_requests, UNANSWERED_REQUESTS)
+        lines = [line for line in self.log.lines if "could not be stored" in line]
+        self.assertLessEqual(len(lines), 8)
 
     async def test_an_odd_answer_does_not_bring_secrets_into_the_log(self) -> None:
         """What is in the log is looked at after every test."""

@@ -56,8 +56,9 @@ In the rest of this text a Q7 is one with such a model name. Other vacuums that 
 Roborock blocks an address that asks its cloud too often. The plugin keeps the list of devices, encrypted, and asks for
 it only when it starts, and at most every 40 minutes, however often it is restarted. The same goes for the names of
 rooms that the list lacks, which are those of a shared vacuum. Only a start that is given up before the answer came asks
-again. After you add a device in the app, restart the instance, but not within 40 minutes of its last start. With the
-known list the plugin also starts while the cloud is away.
+again, up to three times in 40 minutes. When Reeve cannot store the time of a question, the plugin does not ask it and
+goes on with what it knows. After you add a device in the app, restart the instance, but not within 40 minutes of its
+last start. With the known list the plugin also starts while the cloud is away.
 
 ## What is ported
 
@@ -94,10 +95,10 @@ the block **Get Raw Device Property** and set those that can be set with **Set R
 
 **A Q7 that is stuck** shows the activity **Error** while it stands, and `fault` says why, for example `robot_trapped`.
 That goes for the codes 500 to 699 of the library's table, which are faults of the vacuum itself, except `low_battery`,
-`low_battery_shutdown` and `long_sleep`. The other codes are notices about a cleaning, such as `cleaning_complete` or
-`cannot_reach_target`, and do not change the activity. A code without a word in the table is named by its number, as
-`fault_504` or `unknown (4711)`, and `none` appears only when the vacuum reports no fault. Where the line between faults
-and notices lies was read from the texts of the table and not tried on a vacuum.
+`low_battery_shutdown`, `long_sleep` and `map_changed`. The other codes are notices about a cleaning, such as
+`cleaning_complete` or `cannot_reach_target`, and do not change the activity. A code without a word in the table is
+named by its number, as `fault_504` or `unknown (4711)`, and `none` appears only when the vacuum reports no fault. Where
+the line between faults and notices lies was read from the texts of the table and not tried on a vacuum.
 
 **A Q7 that never comes online** although it works in the app may be a model that does not know one of the values the
 plugin asks for and refuses the whole question. Whether there is such a model is not known. The health of the instance
