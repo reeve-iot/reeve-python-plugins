@@ -9,7 +9,9 @@ dev = ["pyright", "pytest>=9", "ruff"]
 
 [tool.reeve.notices]
 aiohttp = "../../notices/aiohttp.txt"
+multidict = "../../notices/multidict.txt"
 orjson = "../../notices/orjson.txt"
+yarl = "../../notices/yarl.txt"
 
 [tool.uv]
 package = false
