@@ -6,6 +6,8 @@ device, which it asks for its state every 5 seconds.
 It is a port of the Home Assistant integration `blebox` and uses the same library,
 [`blebox-uniapi`](https://github.com/blebox/blebox_uniapi).
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 | Field | |

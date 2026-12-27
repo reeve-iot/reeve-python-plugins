@@ -6,6 +6,8 @@ TV reports each change at once over a WebSocket, also one made with its remote c
 It is a port of the Home Assistant integration `webostv` and uses the same library,
 [`aiowebostv`](https://github.com/home-assistant-libs/aiowebostv).
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 Turn the TV on and enter its address. The TV then asks on its screen whether it may be controlled, and somebody accepts

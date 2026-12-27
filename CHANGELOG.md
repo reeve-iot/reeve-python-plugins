@@ -15,64 +15,63 @@ yet is under `## <plugin> Unreleased`.
   consumables, and the readings of wet and dry vacuums, washing machines and dryers. Most vacuums are asked over the
   local network, the other devices through the cloud of Roborock, whose interface is unofficial. The latter are also the
   vacuums of the series Q7 and Q10 with the protocol B01, which have no rooms. The account is signed in with a code from
-  an e-mail. Nothing was tried with a real device. It needs Reeve 1.7.2 or later, which provides SDK 1.16.0, and a
-  plugin pool with Python 3.14 or 3.15.
+  an e-mail. It needs Reeve 1.7.2 or later, which provides SDK 1.16.0, and a plugin pool with Python 3.14 or 3.15.
 
 ## blebox Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## wled Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## wiz Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## homewizard Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## webostv Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## fritzbox Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## hue Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## synology-dsm Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 - With the check of the certificate off, the plugin remembers the certificate of the NAS at the setup, or at the first
   connection of an instance that exists already, and sends the password to no other device. A repair confirms a new
   certificate.
@@ -82,7 +81,7 @@ yet is under `## <plugin> Unreleased`.
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has.
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## webostv 1.0.1 - 2026-12-26
 

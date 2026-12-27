@@ -16,9 +16,18 @@ integrations and keep the device library of the integration they come from.
 | [`shelly`](plugins/shelly/README.md) | Shelly relays, plugs, lights, covers, inputs, meters and sensors of generation 2 and later | 3.14 and 3.15 |
 | [`roborock`](plugins/roborock/README.md) | Roborock robot vacuums, and the readings of its wet and dry vacuums, washing machines and dryers | 3.14 and 3.15 |
 
-The plugins need Reeve 1.7.2 or later, which provides SDK 1.16.0: an older Reeve refuses to install them with
-`sdk_too_old`. A plugin runs in a plugin pool whose setting Python gives it a version the plugin accepts. Every plugin
-has versions of its own, listed in the [changelog](CHANGELOG.md).
+Every plugin has versions of its own, listed in the [changelog](CHANGELOG.md).
+
+## Requirements
+
+The plugins need Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses to install them with
+`sdk_too_old`, and a version that is installed already goes on running. With
+`Repositories:CompatibilityEnforcement=Warn` such a Reeve installs them by hand all the same, but does not update to
+them by itself. A plugin may then fail to start.
+
+A plugin runs in a plugin pool whose setting Python gives it a version the plugin accepts.
+
+## Contributing
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test a plugin, how an integration is ported and how a release is
 made.

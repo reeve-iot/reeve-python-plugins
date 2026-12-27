@@ -12,6 +12,8 @@ It works with devices of generation 2 and later: Plus, Pro, Gen3 and Gen4. These
 - Devices that sleep on a battery, such as the H&T and Smoke models. They call the smart home when they wake up, and a
   plugin cannot receive that.
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 Enter the IP address or name of the device. Reeve suggests the plugin for a device that its mDNS discovery finds, and

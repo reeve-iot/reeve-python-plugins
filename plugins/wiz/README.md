@@ -6,6 +6,8 @@ WiZ device. "Allow local communication" has to be on in the WiZ app.
 It is a port of the Home Assistant integration `wiz` and uses the same library,
 [`pywizlight`](https://github.com/sbidy/pywizlight).
 
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+
 ## Configuration
 
 | Field | |

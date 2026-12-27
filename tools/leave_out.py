@@ -6,11 +6,14 @@
     version = "1.2.3"
     directory = "some_package/part"
     files = ["__init__.py", "code.py"]
+    marks = ["_name_in_the_code"]
 
-Another version or another file fails the build, so that somebody looks before an update brings the code back.
+Another version or another file fails the build, so that somebody looks before an update brings the code back. The marks
+are names from the code, which no file of the package may have.
 """
 
 import argparse
+import io
 import os
 import shutil
 import subprocess
@@ -18,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -26,6 +30,7 @@ from typing import Any
 from plugins import ROOT, pythons
 
 PLATFORMS = ("linux-x64", "linux-arm64")
+ARCHIVES = (".7z", ".bz2", ".egg", ".gz", ".pyz", ".tar", ".tgz", ".whl", ".xz", ".zip", ".zst")
 UNCHANGED = "Nothing else is changed."
 OWN = """
 import os, sys, main
@@ -48,6 +53,7 @@ class LeftOut:
     version: str
     directory: PurePosixPath
     files: frozenset[str]
+    marks: tuple[str, ...]
 
     @property
     def names(self) -> frozenset[str]:
@@ -82,7 +88,13 @@ def read(project: Path) -> list[LeftOut]:
         tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8")).get("tool", {}).get("leave-out", {})
     )
     return [
-        LeftOut(package, table["version"], PurePosixPath(table["directory"]), frozenset(table["files"]))
+        LeftOut(
+            package,
+            table["version"],
+            PurePosixPath(table["directory"]),
+            frozenset(table["files"]),
+            tuple(table["marks"]),
+        )
         for package, table in tables.items()
     ]
 
@@ -94,11 +106,18 @@ def remove(builds: Path, left_out: Iterable[LeftOut]) -> None:
 
 
 def _remove(build: Path, entry: LeftOut) -> None:
-    record = f"{entry.package.replace('-', '_')}-{entry.version}.dist-info/RECORD"
-    records = sorted(build.glob(f"packages*/{record}"))
-    if not records:
+    name = entry.package.replace("-", "_")
+    copies = {
+        copy: copy.name.removeprefix(f"{name}-").removesuffix(".dist-info")
+        for copy in sorted(build.glob(f"packages*/{name}-*.dist-info"))
+    }
+    if entry.version not in copies.values():
         raise LeaveOutError(f"{build} has no {entry.package} {entry.version}. Look at the new version first.")
-    for found in records:
+    for copy, version in copies.items():
+        if version != entry.version:
+            raise LeaveOutError(f"{copy.parent} has {entry.package} {version} beside {entry.version}.")
+    for copy in copies:
+        found = copy / "RECORD"
         directory = found.parents[1] / entry.directory
         files: set[str] = {file.relative_to(directory).as_posix() for file in directory.rglob("*") if file.is_file()}
         if files.symmetric_difference(entry.files):
@@ -119,9 +138,22 @@ def _remove(build: Path, entry: LeftOut) -> None:
 
 def check(layer: Path, left_out: Iterable[LeftOut]) -> None:
     """Looks into the package itself, for both platforms."""
+    entries = list(left_out)
+    if not entries:
+        return
+    marks = [mark for entry in entries for mark in entry.marks]
     with tarfile.open(layer) as tar:
         names = [PurePosixPath(name) for name in tar.getnames()]
-    for entry in left_out:
+        for member in tar:
+            if (file := tar.extractfile(member)) is None:
+                continue
+            content = file.read()
+            if member.name.endswith(ARCHIVES) or zipfile.is_zipfile(io.BytesIO(content)):
+                raise LeaveOutError(f"{layer}: {member.name} is an archive, into which nobody looks.")
+            for mark in marks:
+                if mark.encode() in content:
+                    raise LeaveOutError(f"{layer}: {member.name} has {mark}, which is to be left out.")
+    for entry in entries:
         package = entry.directory.parts[0]
         for platform in PLATFORMS:
             files = [name for name in names if name.parts[0] == platform]
