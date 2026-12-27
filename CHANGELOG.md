@@ -23,63 +23,63 @@ yet is under `## <plugin> Unreleased`.
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## wled Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## wiz Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## homewizard Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## webostv Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## fritzbox Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## hue Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## synology-dsm Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## shelly Unreleased
 
 ### Changed
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
-  the version it has, unless its administrator lets it [install such plugins anyway](README.md#requirements).
+  the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
 ## webostv 1.0.1 - 2026-12-26
 
