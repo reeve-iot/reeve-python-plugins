@@ -63,7 +63,7 @@ from roborock.exceptions import (
 from roborock.roborock_message import RoborockB01Props, RoborockDyadDataProtocol, RoborockZeoProtocol
 from roborock.roborock_typing import RoborockB01Q7Methods, RoborockCommand
 
-from household import Appliance
+from household import Appliance, check
 
 type Reading = float | bool | str | datetime | None
 
@@ -626,7 +626,7 @@ class Unit[T](reeve.devices.Device):
 
     async def tell(self, order: Awaitable[object], is_done: Callable[[], bool]) -> None:
         """Gives the device an order. Most answer it. `is_done` says whether the state shows it."""
-        await order
+        check(await order)
 
     async def write(self, values: Mapping[str, Any]) -> None:
         """Sets properties for which Reeve has no member."""
@@ -726,18 +726,21 @@ class Vacuum(Unit[PropertiesApi]):
             case "vacuum.command", "start":
                 await self._start()
             case "vacuum.command", str(verb) if verb in COMMANDS:
-                await self.api.command.send(COMMANDS[verb])
+                await self._send(COMMANDS[verb])
             case "vacuum.fanSpeed", str(speed) if speed in self._speeds:
-                await self.api.command.send(RoborockCommand.SET_CUSTOM_MODE, [self._speeds[speed]])
+                await self._send(RoborockCommand.SET_CUSTOM_MODE, [self._speeds[speed]])
             case "vacuum.selectedAreas", list(rooms) if set(rooms) <= self.rooms.keys():
                 self._has_new_selection |= rooms != self.selected
                 self.selected = rooms
             case _:
                 raise self.cannot_set(key)
 
+    async def _send(self, command: RoborockCommand, params: list[Any] | None = None) -> None:
+        check(await self.api.command.send(command, params))
+
     async def _start(self) -> None:
         """Goes on with a cleaning that was interrupted, unless other rooms were chosen since."""
-        status, send = self.api.status, self.api.command.send
+        status, send = self.api.status, self._send
         if status.in_returning == 1 and not self._has_new_selection:
             await send(RoborockCommand.APP_CHARGE)
         elif status.in_cleaning in RESUMING and not self._has_new_selection:

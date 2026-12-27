@@ -37,6 +37,7 @@ class RoborockTests(unittest.IsolatedAsyncioTestCase):
         self.reeve.answer("connection.acquire", {"held": True})
         self.reeve.answer("storage.put", self._put)
         self.reeve.answer("storage.read.open", self._read)
+        self.reeve.answer("storage.delete", self._delete)
 
     async def asyncTearDown(self) -> None:
         """Whatever a test does, nothing of the sign-in and no key of a device is to be read anywhere."""
@@ -54,6 +55,9 @@ class RoborockTests(unittest.IsolatedAsyncioTestCase):
     def _read(self, request: Any) -> dict[str, Any]:
         data = self.storage.get(request["key"])
         return {"found": data is not None, "data": data or "", "end": True}
+
+    def _delete(self, request: Any) -> dict[str, Any]:
+        return {"deleted": self.storage.pop(request["key"], None) is not None}
 
     async def listen(self, *robots: Any) -> Cloud:
         cloud = Cloud(*robots)

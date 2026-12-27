@@ -17,7 +17,7 @@ from roborock.testing import DyadSimulator, Q10VacuumSimulator
 
 import household
 from cases import RoborockTests
-from connection import HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS, Store
+from connection import DAILY_REQUESTS, HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS, Store
 from main import SIGN_IN_REFUSED
 from simulator import Q7, Cloud, ListeningVacuum, properties
 
@@ -325,6 +325,30 @@ class FirstStartTests(ConnectionTests):
             await self.reeve.advance(TURN)
         self.assertTrue(self.reeve.online["q7"])
 
+    async def test_no_more_questions_are_asked_in_a_day_than_the_library_allows_itself(self) -> None:
+        cloud = await self.wired(Q7())
+        cloud.does_hang = True
+        first = cloud.now
+        while cloud.home_requests < DAILY_REQUESTS:
+            before = cloud.home_requests
+            with cloud.forget_requests():
+                await self.give_up_start(cloud, lambda before=before: cloud.home_requests > before)
+            if cloud.home_requests % UNANSWERED_REQUESTS == 0:
+                cloud.now += HOME_INTERVAL_SECONDS
+        self.assertLess(cloud.now - first, 24 * 60 * 60)
+
+        cloud.does_hang = False
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+        self.assertEqual(cloud.home_requests, DAILY_REQUESTS)
+        self.assertIn("40 times in a day", (await self.health(instance))["message"])
+
+        cloud.now = first + 24 * 60 * 60
+        with cloud.forget_requests():
+            await self.reeve.advance(TURN)
+        self.assertTrue(self.reeve.online["q7"])
+        self.assertEqual(cloud.home_requests, DAILY_REQUESTS + 1)
+
 
 class CopyTests(ConnectionTests):
     async def test_a_second_copy_asks_nothing(self) -> None:
@@ -467,3 +491,13 @@ class RoomTests(ConnectionTests):
         with cloud.forget_requests():
             await self.start_instance(cloud)
         self.assertEqual(cloud.room_requests, 1)
+
+    async def test_questions_for_rooms_count_for_the_day_too(self) -> None:
+        store = Store(Mock(storage_put=AsyncMock()), "account")
+        ask = AsyncMock(return_value=[HomeDataRoom(4711, "Attic")])
+
+        for number in range(DAILY_REQUESTS + 5):
+            await store.rooms(f"place {number}", ask)
+
+        self.assertEqual(ask.await_count, DAILY_REQUESTS)
+        self.assertFalse(store.may_ask)

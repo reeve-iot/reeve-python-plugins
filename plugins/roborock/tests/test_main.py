@@ -7,7 +7,7 @@ from roborock.data import UserData
 from roborock.exceptions import RoborockException
 
 from cases import RoborockTests
-from connection import HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS
+from connection import DAILY_REQUESTS, HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS
 from main import SIGN_IN, SIGN_IN_REFUSED
 from simulator import CODE, EMAIL, Unreached, Vacuum
 
@@ -150,7 +150,7 @@ class RequestTests(RoborockTests):
         for _ in range(4):
             with cloud.forget_requests():
                 instance = await self.start_instance(cloud)
-            await self.reeve.advance(4 * TURN)
+            await self.reeve.advance(DAILY_REQUESTS / 2 * TURN)
             self.assertIn("cannot store", (await self.health(instance))["message"])
             await instance.stop()
         self.assertEqual((cloud.home_requests, dict(self.reeve.devices)), (0, {}))
@@ -162,6 +162,17 @@ class RequestTests(RoborockTests):
         self.assertEqual(cloud.home_requests, 1)
         self.assertTrue(self.reeve.online["vacuum"])
         self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+    async def test_the_record_of_an_earlier_version_with_keys_of_devices_is_removed(self) -> None:
+        self.storage["account"] = "keys"
+        cloud, instance = await self.start(Vacuum())
+        self.assertEqual(list(self.storage), ["devices"])
+        await instance.stop()
+
+        self.reeve.answer("storage.delete", STORAGE_AWAY)
+        with cloud.forget_requests():
+            await self.start_instance(cloud)
+        self.assertTrue(self.reeve.online["vacuum"])
 
     async def test_the_known_devices_work_with_a_storage_that_cannot_be_written(self) -> None:
         cloud, instance = await self.start(Vacuum())

@@ -12,7 +12,7 @@ import asyncio
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any, override
+from typing import Any, cast, override
 from weakref import WeakSet
 
 from roborock.data import HomeData, HomeDataDevice, HomeDataProduct, RoborockCategory, UserData
@@ -39,7 +39,14 @@ from roborock.web_api import UserWebApiClient
 REFUSAL_PAUSE_SECONDS = 6 * 60 * 60
 """How long the broker is left alone after it refused the sign-in. The library waits as long when that happens later."""
 FAILURES = {"fail", "failed", "error"}
-"""Results of a Q7 that are no success, although the code of the answer says so."""
+"""Results that are no success, although the answer has no error. Some devices give them in a list."""
+
+
+def check(result: object) -> None:
+    """Fails for an answer to a command that says it was not done."""
+    for word in cast("list[object]", result) if isinstance(result, list) else [result]:
+        if isinstance(word, str) and word.lower() in FAILURES:
+            raise RoborockException("The device says that it failed")
 
 
 class Broker(MqttSession):
@@ -149,8 +156,7 @@ class Q7Channel(Q7RpcChannel):
         except Exception as error:
             raise RoborockException(f"A message could not be read: {type(error).__name__}") from error
         result = answer.get("result") if isinstance(answer, dict) else answer
-        if isinstance(result, str) and result.lower() in FAILURES:
-            raise RoborockException("The device says that it failed")
+        check(result)
         return answer
 
 
