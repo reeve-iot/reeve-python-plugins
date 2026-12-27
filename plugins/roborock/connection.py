@@ -34,8 +34,9 @@ from roborock.exceptions import (
     RoborockRateLimit,
     RoborockTooFrequentCodeRequests,
 )
-from roborock.web_api import RoborockApiClient, UserWebApiClient
+from roborock.web_api import IotLoginInfo, RoborockApiClient, UserWebApiClient
 
+from egress import NoWay, check_broker, check_web_server, cloud_session
 from household import Appliance, Household
 
 REQUEST_SECONDS = 10
@@ -104,12 +105,18 @@ class SignIn:
     server: str
     data: UserData = field(repr=False)
 
+    def __post_init__(self) -> None:
+        """Nothing secret goes anywhere before this was checked."""
+        check_web_server(self.server)
+        check_web_server(self.data.rriot.r.a)
+        check_broker(self.data.rriot.r.m)
+
     @classmethod
     def of(cls, configuration: Mapping[str, Any]) -> Self:
         try:
             data = UserData.from_dict({} | json.loads(configuration["userData"]))
             return cls(configuration["username"], configuration["baseUrl"], data)
-        except TypeError, ValueError:
+        except AttributeError, TypeError, ValueError:
             raise PluginError("The saved sign-in cannot be read. Edit the configuration and sign in again.") from None
 
     @property
@@ -120,17 +127,21 @@ class SignIn:
 class Client(RoborockApiClient):
     def __init__(self, username: str, server: str | None, session: aiohttp.ClientSession) -> None:
         """Has the same id for an account each time, because the code is asked for and sent back by two clients."""
+        if server is not None:
+            check_web_server(server)
         super().__init__(username, base_url=server, session=session)
         self._device_identifier = hashlib.sha256(f"reeve {username}".encode()).hexdigest()[:22]
 
+    @override
+    async def _get_iot_login_info(self) -> IotLoginInfo:
+        info = await super()._get_iot_login_info()
+        check_web_server(info.base_url)
+        return info
 
-def cloud_session() -> aiohttp.ClientSession:
-    return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_SECONDS))
 
-
-async def ask_for_code(username: str, server: str | None) -> str:
+async def ask_for_code(host: Host, username: str, server: str | None) -> str:
     """Has Roborock send a code by e-mail and gives the server that has the account."""
-    async with cloud_session() as session:
+    async with cloud_session(host, REQUEST_SECONDS) as session:
         client = Client(username, server, session)
         with _explaining():
             async with asyncio.timeout(2 * REQUEST_SECONDS):
@@ -138,8 +149,8 @@ async def ask_for_code(username: str, server: str | None) -> str:
                 return await client.base_url
 
 
-async def sign_in(username: str, server: str, code: str) -> SignIn:
-    async with cloud_session() as session:
+async def sign_in(host: Host, username: str, server: str, code: str) -> SignIn:
+    async with cloud_session(host, REQUEST_SECONDS) as session:
         with _explaining():
             async with asyncio.timeout(2 * REQUEST_SECONDS):
                 data = await Client(username, server, session).code_login_v4(code)
@@ -153,6 +164,8 @@ def _explaining() -> Generator[None]:
     except RoborockInvalidCredentials:
         raise SignInRefused("Roborock does not accept the sign-in any more. Sign in again.") from None
     except RoborockException as error:
+        if isinstance(error.__cause__, NoWay):
+            raise PluginError(str(error.__cause__)) from None
         if isinstance(error.__cause__, aiohttp.ClientError | TimeoutError | OSError):
             raise PluginError("The cloud of Roborock does not answer.") from None
         raise PluginError(REASONS.get(type(error), "The cloud of Roborock refused the request.")) from None
@@ -340,11 +353,13 @@ class Account:
 
     def __init__(
         self,
+        host: Host,
         signed_in: SignIn,
         store: Store,
         on_ready: Callable[[Appliance], None],
         on_refused: Callable[[], None],
     ) -> None:
+        self._host = host
         self._signed_in = signed_in
         self._store = store
         self._on_ready = on_ready
@@ -367,7 +382,9 @@ class Account:
         await self._update_home(client)
         names = RoomNames(client, self._signed_in.data, self._store)
         with _explaining():
-            self._household = Household(self._signed_in.data, names, self._store, self._on_ready, self._on_refused)
+            self._household = Household(
+                self._host, self._signed_in.data, names, self._store, self._on_ready, self._on_refused
+            )
         await self._household.discover_devices()
         self.devices = self._household.appliances
 

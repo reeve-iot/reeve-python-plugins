@@ -67,6 +67,7 @@ class RoborockTests(unittest.IsolatedAsyncioTestCase):
                 await robot.listen()
         await cloud.listen()
         self.addAsyncCleanup(cloud.close)
+        self.reeve.answer("egress.proxy", cloud.proxy.answer)
         self.enterContext(cloud.reached())
         return cloud
 

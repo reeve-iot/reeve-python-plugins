@@ -18,6 +18,7 @@ from roborock.testing import DyadSimulator, Q10VacuumSimulator
 import household
 from cases import RoborockTests
 from connection import DAILY_REQUESTS, HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS, Store
+from internet import server_context
 from main import SIGN_IN_REFUSED
 from simulator import Q7, Cloud, ListeningVacuum, properties
 
@@ -125,7 +126,8 @@ class StopTests(ConnectionTests):
 
     async def test_a_closed_broker_is_not_signed_in_to_any_more(self) -> None:
         cloud = await self.wired()
-        broker = household.Broker(create_mqtt_params(UserData.from_dict(cloud.user_data).rriot), Mock())
+        host = Mock(egress_proxy=AsyncMock(return_value=cloud.proxy.answer))
+        broker = household.Broker(host, create_mqtt_params(UserData.from_dict(cloud.user_data).rriot), Mock())
         await broker.close()
 
         with self.assertRaises(RoborockException):
@@ -501,3 +503,69 @@ class RoomTests(ConnectionTests):
 
         self.assertEqual(ask.await_count, DAILY_REQUESTS)
         self.assertFalse(store.may_ask)
+
+
+class EgressTests(ConnectionTests):
+    async def test_the_cloud_is_reached_through_the_proxy_only(self) -> None:
+        robot = ListeningVacuum()
+        cloud, _ = await self.start_wired(robot, Q7())
+
+        self.assertTrue(self.reeve.online["vacuum"] and self.reeve.online["q7"])
+        servers = {"euiot.roborock.com:443", "api-eu.roborock.com:443", "mqtt-eu-2.roborock.com:8883"}
+        self.assertEqual(set(cloud.proxy.asked), servers)
+        self.assertGreater(robot.connects, 0)
+
+    async def test_without_a_proxy_there_is_no_connection(self) -> None:
+        cloud = await self.wired(Q7())
+        self.reeve.answer("egress.proxy", reeve.HostError("There is no proxy.", "INVALID_OPERATION"))
+        instance = await self.start_instance(cloud)
+
+        self.assertIn("no way to the cloud of Roborock", (await self.health(instance))["message"])
+        self.assertEqual((cloud.home_requests, cloud.broker.sign_ins, cloud.proxy.asked), (0, 0, []))
+
+    async def test_a_broker_without_a_proxy_is_not_reached_either(self) -> None:
+        cloud = await self.wired(Q7())
+        await (await self.start_instance(cloud)).stop()
+        cloud.broker.sign_ins = 0
+        self.reeve.answer("egress.proxy", reeve.HostError("There is no proxy.", "INVALID_OPERATION"))
+        with cloud.forget_requests():
+            await self.start_instance(cloud)
+        await self.reeve.advance(4 * TURN)
+
+        self.assertEqual(cloud.broker.sign_ins, 0)
+        self.assertIn("Reeve gives the plugin no way", "\n".join(self.log.lines))
+        self.assertFalse(self.reeve.online["q7"])
+
+    async def test_a_server_that_reeve_does_not_allow_is_named_so(self) -> None:
+        cloud = await self.wired(Q7())
+        cloud.proxy.refuses = True
+        instance = await self.start_instance(cloud)
+        self.assertIn("does not let the plugin reach", (await self.health(instance))["message"])
+
+    async def test_a_proxy_that_moved_is_found_again(self) -> None:
+        cloud, instance = await self.start_wired(Q7())
+        await cloud.proxy.close()
+        await cloud.proxy.listen()
+        self.reeve.answer("egress.proxy", cloud.proxy.answer)
+        await instance.stop()
+        cloud.now += HOME_INTERVAL_SECONDS
+        with cloud.forget_requests():
+            await self.start_instance(cloud)
+        self.assertTrue(self.reeve.online["q7"])
+        self.assertEqual(cloud.home_requests, 2)
+
+    async def test_a_server_with_a_certificate_for_another_name_gets_nothing(self) -> None:
+        cloud = await self.wired(Q7())
+        with patch("simulator.CERTIFICATE", server_context("*.example.org")):
+            other = Cloud()
+            await other.listen()
+        self.addAsyncCleanup(other.close)
+        cloud.proxy.servers = other.proxy.servers
+        instance = await self.start_instance(cloud)
+        self.assertEqual((await self.health(instance))["status"], "Degraded")
+        self.assertEqual((other.home_requests, other.broker.sign_ins), (0, 0))
+
+    async def test_a_test_reaches_only_this_computer(self) -> None:
+        for host, port in (("example.org", 443), ("192.0.2.1", 443)):
+            with self.subTest(host=host), self.assertRaisesRegex(OSError, "only this computer"):
+                await asyncio.open_connection(host, port)
