@@ -261,14 +261,14 @@ class ConnectionTests(RoborockTests):
         self.assertEqual((robot.local_channel.subscribers, robot.mqtt_channel.subscribers), ([], []))
 
     async def test_a_model_that_is_not_supported_is_named_in_the_log(self) -> None:
-        robot = Unreached("q7")
-        robot.device_info.pv, robot.device_info.name = "B01", "Seven"
-        robot.product.model = "roborock.vacuum.sc05"
-        _, instance = await self.start(robot)
+        robot = Unreached("other")
+        robot.device_info.pv, robot.device_info.name = "B01", "Other"
+        robot.product.model = "roborock.vacuum.xy01"
+        _, instance = await self.start(Vacuum(), robot)
 
-        self.assertEqual(dict(self.reeve.devices), {})
-        self.assertIn("main: Seven is a roborock.vacuum.sc05, which the plugin does not support.", self.log.lines)
-        self.assertNotIn("Seven", (await self.health(instance)).get("message", ""))
+        self.assertEqual(list(self.reeve.devices), ["vacuum"])
+        self.assertIn("main: Other is a roborock.vacuum.xy01, which the plugin does not support.", self.log.lines)
+        self.assertEqual((await self.health(instance))["status"], "Healthy")
 
 
 class _Moment:

@@ -216,11 +216,20 @@ class Account:
         self._on_refused = on_refused
         self._joining: asyncio.Task[DeviceManager] | None = None
         self.devices: list[RoborockDevice] | None = None
-        """All devices, also those that did not answer yet. `None` before the list is known."""
+        """All supported devices, also those that did not answer yet. `None` before the list is known."""
+        self.unsupported: list[tuple[str, str]] = []
+        """The name and the model of each device that the library leaves out."""
 
     async def join(self, session: aiohttp.ClientSession) -> None:
-        """Gets the list of devices and connects to each. One that does not answer is tried again in the background."""
-        await self._update_home(session)
+        """Gets the list of devices and connects to each. One that does not answer is tried again in the background.
+
+        The library refuses the whole account when a Q7 has no serial number. It needs the number only for the map, so
+        the id of the device takes its place.
+        """
+        home = await self._update_home(session)
+        listed = home.device_products
+        for device, _ in listed.values():
+            device.sn = device.sn or device.duid
         params = UserParams(self._signed_in.username, self._signed_in.data, self._signed_in.server)
         self._joining = asyncio.create_task(
             create_device_manager(
@@ -233,6 +242,10 @@ class Account:
         )
         manager = await asyncio.shield(self._joining)
         self.devices = await manager.get_devices()
+        connected = {device.duid for device in self.devices}
+        self.unsupported = [
+            (device.name, product.model) for duid, (device, product) in listed.items() if duid not in connected
+        ]
 
     async def close(self) -> None:
         """Waits for a `join` that was given up, whose connections nothing else would close."""
@@ -240,12 +253,12 @@ class Account:
             with suppress(RoborockException):
                 await (await self._joining).close()
 
-    async def _update_home(self, session: aiohttp.ClientSession) -> None:
+    async def _update_home(self, session: aiohttp.ClientSession) -> HomeData:
         known = await self._store.get()
         if not self._store.may_ask:
             if known.home_data is None:
                 raise PluginError("The devices of the account are not known yet. The plugin asks for them again later.")
-            return
+            return known.home_data
         await self._store.asks()
         try:
             known.home_data = await self._ask_for_home(session)
@@ -255,6 +268,7 @@ class Account:
             if known.home_data is None:
                 raise
             _log.warning("%s The plugin goes on with the devices it knows.", error.message)
+        return known.home_data
 
     async def _ask_for_home(self, session: aiohttp.ClientSession) -> HomeData:
         client = Client(self._signed_in.username, self._signed_in.server, session)

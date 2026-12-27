@@ -13,8 +13,10 @@ yet is under `## <plugin> Unreleased`.
 
 - The plugin for the devices of a Roborock account: robot vacuums with their rooms, fan speed, mop settings, errors and
   consumables, and the readings of wet and dry vacuums, washing machines and dryers. Most vacuums are asked over the
-  local network, the other devices through the cloud of Roborock, whose interface is unofficial. The account is signed in
-  with a code from an e-mail. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with Python 3.14 or 3.15.
+  local network, the other devices through the cloud of Roborock, whose interface is unofficial. The latter are also the
+  vacuums of the series Q7 and Q10 with the protocol B01, which have no rooms. The account is signed in with a code from
+  an e-mail. Nothing was tried with a real device. It needs a Reeve host with SDK 1.15.0 support and a plugin pool with
+  Python 3.14 or 3.15.
 
 ## webostv 1.0.1 - 2026-12-26
 

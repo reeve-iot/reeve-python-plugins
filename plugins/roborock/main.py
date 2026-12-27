@@ -22,7 +22,7 @@ from reeve.records import (
 from roborock.devices.device import RoborockDevice
 
 from connection import SERVERS, Account, SignIn, Store, ask_for_code, cloud_session, sign_in
-from devices import Unit, is_supported, unit_of
+from devices import Unit, unit_of
 
 ACCOUNT, CODE, SEND = "account", "code", "send"
 SIGN_IN = "sign-in"
@@ -78,15 +78,12 @@ class Roborock(PollingPlugin):
         if not self.refusal:
             self.refusal = None
             await self.host.issue_clear({"code": SIGN_IN_REFUSED})
-        for device in self.account.devices or []:
-            if not is_supported(device):
-                _log.warning("%s is a %s, which the plugin does not support.", device.name, device.product.model)
+        for name, model in self.account.unsupported:
+            _log.warning("%s is a %s, which the plugin does not support.", name, model)
         for device in self._waiting:
             await self.host.device_availability({"sourceId": device.duid, "online": False})
 
     def _ready(self, device: RoborockDevice) -> None:
-        if not is_supported(device):
-            return
         unit = unit_of(device)
         unit.follow(self._report_soon)
         self.units.append(unit)
@@ -119,7 +116,7 @@ class Roborock(PollingPlugin):
         """The devices that have not answered since the start. What they can do is not known yet."""
         known = {unit.source_id for unit in self.units}
         devices = self.account.devices or []
-        return [device for device in devices if is_supported(device) and device.duid not in known]
+        return [device for device in devices if device.duid not in known]
 
     async def refresh(self) -> None:
         async with self._joins:

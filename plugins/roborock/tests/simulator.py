@@ -1,7 +1,8 @@
 """The cloud of Roborock over HTTP, a broker that refuses, and a vacuum that listens in the home network.
 
-What the devices answer comes from the simulators of the device library. Here they are put behind the real client of the
-library: the cloud and the vacuum in the home network are asked over a socket, and only the MQTT of the cloud is not.
+What the devices answer comes from the simulators of the device library, except for the Q7, for which it has none. Here
+they are put behind the real client of the library: the cloud and the vacuum in the home network are asked over a
+socket, and only the MQTT of the cloud is not.
 """
 
 import asyncio
@@ -16,6 +17,7 @@ from unittest.mock import patch
 from zlib import crc32
 
 from aiohttp import web
+from Crypto.Util.Padding import unpad
 from pyrate_limiter import Limiter
 from roborock.data import HomeData, HomeDataDevice, HomeDataProduct, HomeDataRoom, RoborockCategory, UserData
 from roborock.data.v1 import RoborockDockTypeCode
@@ -35,6 +37,7 @@ CODE = "123456"
 HOME = 4711
 ROOMS = {16: ("2362048", "Kitchen"), 17: ("2362044", "Living room"), 18: ("2362041", "Hall")}
 LOCAL_KEY = DEFAULT_LOCAL_KEY
+Q7_LOCAL_KEY = "the-key-of-seven"
 HEADER = Struct(">3sIIIH")
 """The version, the number of the message, a random number, the time and the protocol."""
 GREETINGS = {
@@ -117,7 +120,7 @@ class Cloud:
 
     @property
     def secrets(self) -> list[str]:
-        return [self.token, "the-token", "the-session", "the-hmac", "the-key", LOCAL_KEY, CODE]
+        return [self.token, "the-token", "the-session", "the-hmac", "the-key", LOCAL_KEY, Q7_LOCAL_KEY, CODE]
 
     def home(self) -> dict[str, Any]:
         products = {robot.product.id: robot.product for robot in self.robots.values()}
@@ -226,6 +229,67 @@ class Unreached(RoborockDeviceSimulator):
 
     async def _handle_publish(self, message: RoborockMessage, channel: FakeChannel) -> None:
         raise AssertionError("Nothing reaches this device")
+
+
+class Q7(RoborockDeviceSimulator):
+    """A Q7 as the messages show it that go through the cloud.
+
+    The tests of the device library at `tests/protocols/testdata/b01_q7_protocol/get_prop.json` and
+    `tests/testdata/home_data_product_sc01.json` have the form of an answer, which has other numbers than the request,
+    and the model. The tests of Home Assistant have the values and say which status a command leads to. That a setting
+    is told under the name with which it is set, and that a device leaves out what it does not know, is assumed.
+    """
+
+    def __init__(self, model: str = "roborock.vacuum.sc01") -> None:
+        product = HomeDataProduct("q7", "Roborock Q7 Series", model, RoborockCategory.VACUUM)
+        info = HomeDataDevice("q7", "Seven", Q7_LOCAL_KEY, "q7", fv="03.01.71", pv="B01", sn="q7_sn")
+        super().__init__("q7", info, product, has_local_channel=False)
+        self.values: dict[str, Any] = {
+            "status": 5,
+            "quantity": 100,
+            "wind": 2,
+            "water": 2,
+            "mode": 1,
+            "clean_path_preference": 0,
+            "repeat_state": 0,
+            "main_brush": 5000,
+            "side_brush": 3000,
+            "hypa": 1500,
+            "main_sensor": 500,
+            "mop_life": 1200,
+        }
+        self.commands: list[tuple[str, Any]] = []
+        self.code = 0
+        """What the answers say of the success. Anything but zero is a failure."""
+
+    async def _handle_publish(self, message: RoborockMessage, channel: FakeChannel) -> None:
+        assert (message.version, message.protocol) == (b"B01", RoborockMessageProtocol.RPC_REQUEST)
+        assert message.payload is not None
+        request = json.loads(unpad(message.payload, 16))["dps"]["10000"]
+        method, params = request["method"], request["params"]
+        data: Any = {"result": "ok"}
+        if method == "prop.get":
+            data = {key: self.values[key] for key in params["property"] if key in self.values}
+        else:
+            self.commands.append((method, params))
+            if self.code == 0:
+                self._obey(method, params)
+        answer = {"msgId": request["msgId"], "code": self.code, "method": method, "data": data}
+        payload = json.dumps({"t": 1765660648, "dps": {"10001": json.dumps(answer)}}).encode()
+        channel.notify_subscribers(
+            RoborockMessage(RoborockMessageProtocol.RPC_RESPONSE, payload=payload, version=b"B01")
+        )
+
+    def _obey(self, method: str, params: Any) -> None:
+        match method:
+            case "prop.set":
+                self.values |= params
+            case "service.set_room_clean":
+                self.values["status"] = {0: 1, 1: 5, 2: 2}[params["ctrl_value"]]
+            case "service.start_recharge":
+                self.values["status"] = 3
+            case _:
+                assert method == "service.find_device"
 
 
 class Vacuum(V1VacuumSimulator):

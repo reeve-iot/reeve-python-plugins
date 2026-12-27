@@ -1,13 +1,19 @@
+import base64
+import zlib
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import reeve
+from Crypto.Cipher import AES
+from Crypto.Util.Padding import pad
 from roborock.data import HomeDataProductSchema, RoborockErrorCode, RoborockStateCode, ZeoError, ZeoState
 from roborock.data.b01_q10.b01_q10_code_mappings import YXDeviceState
 from roborock.data.dyad.dyad_code_mappings import RoborockDyadStateCode
 from roborock.devices.traits.a01.device_feature import _DRYER_PRODUCT_IDS, build_force_load_dp_list  # pyright: ignore[reportPrivateUsage]
 from roborock.exceptions import RoborockException, RoborockInvalidStatus
+from roborock.map.proto.b01_scmap_pb2 import RobotMap  # pyright: ignore[reportAttributeAccessIssue, reportUnknownVariableType]
+from roborock.protocols.b01_q7_protocol import create_map_key
 from roborock.roborock_message import (
     RoborockDyadDataProtocol,
     RoborockMessage,
@@ -23,7 +29,7 @@ from roborock.testing import (
 )
 
 from cases import RoborockTests
-from simulator import ListeningVacuum, Vacuum, properties
+from simulator import Q7, ListeningVacuum, Vacuum, properties
 
 TURN = 30
 
@@ -347,6 +353,161 @@ class Q10Tests(RoborockTests):
         await self.reeve.until(lambda: self.reeve.states["q10"]["batteryLevel"] == 55)
 
 
+class Q7Tests(RoborockTests):
+    async def test_a_q7_has_the_values_home_assistant_shows(self) -> None:
+        await self.start(Q7())
+
+        state = self.reeve.states["q7"]
+        members = ("friendlyName", "online", "activity", "batteryLevel", "fanSpeed")
+        self.assertEqual([state[key] for key in members], ["Seven", True, "cleaning", 100, "Balanced"])
+        self.assertEqual(
+            properties(state),
+            {
+                "cleaningMode": "vac_and_mop",
+                "mopIntensity": "medium",
+                "cleaningRoute": "balanced",
+                "cleaningCycles": "one",
+                "status": "sweep_moping",
+                "mainBrushLeft": "216.7",
+                "sideBrushLeft": "150.0",
+                "filterLeft": "125.0",
+                "mopLeft": "160.0",
+                "sensorsLeft": "21.7",
+            },
+        )
+
+    async def test_the_description_of_a_q7_has_its_settings_and_no_rooms(self) -> None:
+        await self.start(Q7())
+
+        device = self.reeve.devices["q7"]
+        self.assertEqual(device["fanSpeed"]["allowedValues"], ["Quiet", "Balanced", "Turbo", "Max", "Max plus"])
+        self.assertNotIn("selectedAreas", device)
+        self.assertEqual(
+            {entry["key"]: entry["allowedValues"] for entry in device["unmappedProperties"] if entry["isControllable"]},
+            {
+                "cleaningMode": ["vacuum", "vac_and_mop", "mop"],
+                "mopIntensity": ["low", "medium", "high"],
+                "cleaningRoute": ["balanced", "deep"],
+                "cleaningCycles": ["one", "two"],
+            },
+        )
+
+    async def test_what_a_q7_does_becomes_its_activity(self) -> None:
+        robot = Q7()
+        await self.start(robot)
+        for code, activity in [
+            (0, "idle"),
+            (1, "idle"),
+            (2, "paused"),
+            (3, "returning"),
+            (4, "docked"),
+            (5, "cleaning"),
+            (6, "cleaning"),
+            (7, "cleaning"),
+            (8, "docked"),
+            (9, "docked"),
+            (10, "docked"),
+            (11, "paused"),
+            (999, None),
+        ]:
+            with self.subTest(code=code):
+                robot.values["status"] = code
+                await self.reeve.advance(2 * TURN)
+                self.assertEqual(self.reeve.states["q7"]["activity"], activity)
+                self.assertEqual(self.reeve.states["q7"]["batteryLevel"], 100)
+
+    async def test_the_verbs_reach_a_q7(self) -> None:
+        robot = Q7()
+        _, instance = await self.start(robot)
+        everything = {"clean_type": 0, "room_ids": []}
+        for name, method, params, activity in [
+            ("pause", "service.set_room_clean", everything | {"ctrl_value": 2}, "paused"),
+            ("start", "service.set_room_clean", everything | {"ctrl_value": 1}, "cleaning"),
+            ("stop", "service.set_room_clean", everything | {"ctrl_value": 0}, "idle"),
+            ("return_to_base", "service.start_recharge", {}, "returning"),
+            ("locate", "service.find_device", {}, "returning"),
+        ]:
+            with self.subTest(verb=name):
+                robot.commands.clear()
+                await instance.command("q7", {"vacuum.command": verb(name)})
+                self.assertEqual(robot.commands, [(method, params)])
+                self.assertEqual(self.reeve.states["q7"]["activity"], activity)
+
+    async def test_the_settings_of_a_q7_are_set(self) -> None:
+        robot = Q7()
+        _, instance = await self.start(robot)
+
+        await instance.command("q7", {"vacuum.fanSpeed": word("Max plus")})
+        self.assertEqual(
+            (robot.commands, self.reeve.states["q7"]["fanSpeed"]), ([("prop.set", {"wind": 5})], "Max plus")
+        )
+        for key, value, params in [
+            ("cleaningMode", "vacuum", {"mode": 0}),
+            ("mopIntensity", "high", {"water": 3}),
+            ("cleaningRoute", "deep", {"clean_path_preference": 1}),
+            ("cleaningCycles", "two", {"repeat_state": 1}),
+        ]:
+            with self.subTest(property=key):
+                robot.commands.clear()
+                await self.write(instance, "q7", **{key: value})
+                self.assertEqual(robot.commands, [("prop.set", params)])
+                self.assertEqual(properties(self.reeve.states["q7"])[key], value)
+
+    async def test_what_a_q7_cannot_do_is_refused(self) -> None:
+        robot = Q7()
+        _, instance = await self.start(robot)
+
+        with self.assertRaises(reeve.PluginError):
+            await instance.command("q7", {"vacuum.fanSpeed": word("Whirl")})
+        with self.assertRaises(reeve.PluginError):
+            await self.write(instance, "q7", cleaningRoute="scenic")
+        self.assertEqual(robot.commands, [])
+        robot.code = 1
+        with self.assertRaisesRegex(reeve.PluginError, "Seven did not take the command."):
+            await instance.command("q7", {"vacuum.command": verb("start")})
+
+    async def test_a_q7_that_does_not_answer_goes_offline_and_comes_back(self) -> None:
+        robot = Q7()
+        await self.start(robot)
+
+        robot.code = 1
+        await self.reeve.advance(4 * TURN)
+        self.assertFalse(self.reeve.online["q7"])
+        robot.code = 0
+        await self.reeve.advance(2 * TURN)
+        self.assertTrue(self.reeve.online["q7"])
+
+    async def test_a_value_a_q7_does_not_know_is_empty(self) -> None:
+        robot = Q7()
+        del robot.values["water"], robot.values["mop_life"]
+        await self.start(robot)
+
+        values = properties(self.reeve.states["q7"])
+        self.assertEqual((values["mopIntensity"], values["mopLeft"]), (None, None))
+        self.assertTrue(self.reeve.online["q7"])
+
+    async def test_a_map_of_a_q7_does_no_harm(self) -> None:
+        robot = Q7()
+        await self.start(robot)
+
+        with self.assertLogs("roborock.devices.traits.b01.q7.map_content", "DEBUG") as log:
+            robot.mqtt_channel.notify_subscribers(
+                RoborockMessage(RoborockMessageProtocol.MAP_RESPONSE, payload=q7_map(), version=b"B01")
+            )
+        self.assertRegex(log.output[0], "pictures")
+        robot.values["quantity"] = 55
+        await self.reeve.advance(2 * TURN)
+        self.assertEqual(self.reeve.states["q7"]["batteryLevel"], 55)
+
+    async def test_a_q7_without_a_serial_number_works(self) -> None:
+        for number in (None, ""):
+            with self.subTest(number=number):
+                robot = Q7()
+                robot.device_info.sn = number
+                await self.start(robot)
+                self.assertTrue(self.reeve.online["q7"])
+
+
 class CloudDeviceTests(RoborockTests):
     async def test_a_wet_and_dry_vacuum_is_a_sensor(self) -> None:
         values: Any = {RoborockDyadDataProtocol.MESH_LEFT: 60, RoborockDyadDataProtocol.BRUSH_LEFT: 120}
@@ -433,3 +594,14 @@ def q10_map() -> bytes:
     block = bytes([0xF0, len(layout) - 15]) + layout
     header = b"\x01\x01" + bytes(5) + b"\x00\x0a\x00\x0a" + bytes(16) + len(block).to_bytes(2, "big")
     return header + block
+
+
+def q7_map() -> bytes:
+    """A map of ten by ten cells, in the packing in which a Q7 sends it."""
+    content: Any = RobotMap()
+    content.mapHead.sizeX = content.mapHead.sizeY = 10
+    content.mapData.mapData = bytes(100)
+    frame = cast("bytes", content.SerializeToString())
+    packed = pad(zlib.compress(frame).hex().encode(), 16)
+    key = create_map_key("q7_sn", "roborock.vacuum.sc01").key
+    return base64.b64encode(AES.new(key, AES.MODE_ECB).encrypt(packed))

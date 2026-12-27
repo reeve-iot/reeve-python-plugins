@@ -2,7 +2,7 @@ import logging
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast, override
 
@@ -14,11 +14,20 @@ from reeve.records import (
     TypedDiscoveredDevice,
 )
 from roborock.data import (
+    B01Props,
     RoborockDockTypeCode,
     RoborockStateCode,
     ZeoError,
     ZeoProgram,
     ZeoState,
+)
+from roborock.data.b01_q7 import (
+    CleanPathPreferenceMapping,
+    CleanRepeatMapping,
+    CleanTypeMapping,
+    SCWindMapping,
+    WaterLevelMapping,
+    WorkStatusMapping,
 )
 from roborock.data.b01_q10.b01_q10_code_mappings import B01_Q10_DP, YXCleanType, YXDeviceState, YXFanLevel
 from roborock.data.v1.v1_code_mappings import CleanFluidStatus
@@ -26,7 +35,7 @@ from roborock.data.v1.v1_containers import StatusField, StatusV2
 from roborock.devices.device import RoborockDevice
 from roborock.devices.traits.a01 import A01Api, DyadApi, ZeoApi
 from roborock.devices.traits.a01.device_feature import is_dryer
-from roborock.devices.traits.b01 import Q10PropertiesApi
+from roborock.devices.traits.b01 import Q7PropertiesApi, Q10PropertiesApi
 from roborock.devices.traits.v1 import PropertiesApi
 from roborock.exceptions import (
     RoborockDeviceBusy,
@@ -34,7 +43,7 @@ from roborock.exceptions import (
     RoborockInvalidStatus,
     RoborockUnsupportedFeature,
 )
-from roborock.roborock_message import RoborockDyadDataProtocol, RoborockZeoProtocol
+from roborock.roborock_message import RoborockB01Props, RoborockDyadDataProtocol, RoborockZeoProtocol
 from roborock.roborock_typing import RoborockCommand
 
 type Reading = float | bool | str | datetime | None
@@ -90,6 +99,35 @@ Q10_ACTIVITIES = {
     YXDeviceState.TRANSITIONING: "cleaning",
     YXDeviceState.WAITING_TO_CHARGE: "docked",
 }
+Q7_ACTIVITIES = {
+    WorkStatusMapping.SLEEPING: "idle",
+    WorkStatusMapping.WAITING_FOR_ORDERS: "idle",
+    WorkStatusMapping.PAUSED: "paused",
+    WorkStatusMapping.DOCKING: "returning",
+    WorkStatusMapping.CHARGING: "docked",
+    WorkStatusMapping.SWEEP_MOPING: "cleaning",
+    WorkStatusMapping.SWEEP_MOPING_2: "cleaning",
+    WorkStatusMapping.MOPING: "cleaning",
+    WorkStatusMapping.UPDATING: "docked",
+    WorkStatusMapping.MOP_CLEANING: "docked",
+    WorkStatusMapping.MOP_AIRDRYING: "docked",
+    WorkStatusMapping.WORKING_SLEEP: "paused",
+}
+Q7_VALUES = [
+    RoborockB01Props.STATUS,
+    RoborockB01Props.QUANTITY,
+    RoborockB01Props.WIND,
+    RoborockB01Props.WATER,
+    RoborockB01Props.MODE,
+    RoborockB01Props.CLEAN_PATH_PREFERENCE,
+    RoborockB01Props.REPEAT_STATE,
+    RoborockB01Props.MAIN_BRUSH,
+    RoborockB01Props.SIDE_BRUSH,
+    RoborockB01Props.HYPA,
+    RoborockB01Props.MOP_LIFE,
+    RoborockB01Props.MAIN_SENSOR,
+]
+"""What a Q7 is asked for. `QUANTITY` is its battery and `HYPA` its filter."""
 COMMANDS = {
     "pause": RoborockCommand.APP_PAUSE,
     "stop": RoborockCommand.APP_STOP,
@@ -158,6 +196,10 @@ def _hours(seconds: int | None) -> float | None:
 
 def _minutes(seconds: int | None) -> float | None:
     return None if seconds is None else round(seconds / 60, 1)
+
+
+def _minutes_in_hours(minutes: int | None) -> float | None:
+    return None if minutes is None else round(minutes / 60, 1)
 
 
 def _is_set(value: int | None) -> bool | None:
@@ -312,11 +354,61 @@ Q10: list[Property[Q10PropertiesApi]] = [
     Property(
         "totalCleaningTime",
         "Total cleaning time",
-        lambda api: None if (minutes := api.status.total_clean_time) is None else round(minutes / 60, 1),
+        lambda api: _minutes_in_hours(api.status.total_clean_time),
         unit="h",
     ),
     Property("totalCleaningArea", "Total cleaning area", lambda api: api.status.total_clean_area, unit="m²"),
     Property("totalCleaningCount", "Total cleaning count", lambda api: api.status.total_clean_count),
+]
+
+
+@dataclass
+class Q7:
+    """A Q7 and what it answered last. The library keeps no answer."""
+
+    api: Q7PropertiesApi
+    values: B01Props = field(default_factory=B01Props)
+
+
+Q7_PROPERTIES: list[Property[Q7]] = [
+    _setting(
+        "cleaningMode",
+        "Cleaning mode",
+        lambda q7: q7.values.mode,
+        lambda _: list(CleanTypeMapping),
+        lambda q7, value: q7.api.set_mode(CleanTypeMapping(value)),
+    ),
+    _setting(
+        "mopIntensity",
+        "Mop intensity",
+        lambda q7: q7.values.water,
+        lambda _: list(WaterLevelMapping),
+        lambda q7, value: q7.api.set_water_level(WaterLevelMapping(value)),
+    ),
+    _setting(
+        "cleaningRoute",
+        "Cleaning route",
+        lambda q7: q7.values.clean_path_preference,
+        lambda _: list(CleanPathPreferenceMapping),
+        lambda q7, value: q7.api.set_clean_path_preference(CleanPathPreferenceMapping(value)),
+    ),
+    _setting(
+        "cleaningCycles",
+        "Cleaning cycles",
+        lambda q7: q7.values.repeat_state,
+        lambda _: list(CleanRepeatMapping),
+        lambda q7, value: q7.api.set_repeat_state(CleanRepeatMapping(value)),
+    ),
+    Property("status", "Status", lambda q7: q7.values.status, "String"),
+    Property(
+        "mainBrushLeft", "Main brush left", lambda q7: _minutes_in_hours(q7.values.main_brush_time_left), unit="h"
+    ),
+    Property(
+        "sideBrushLeft", "Side brush left", lambda q7: _minutes_in_hours(q7.values.side_brush_time_left), unit="h"
+    ),
+    Property("filterLeft", "Filter left", lambda q7: _minutes_in_hours(q7.values.filter_time_left), unit="h"),
+    Property("mopLeft", "Mop left", lambda q7: _minutes_in_hours(q7.values.mop_life_time_left), unit="h"),
+    Property("sensorsLeft", "Sensors left", lambda q7: _minutes_in_hours(q7.values.sensor_dirty_time_left), unit="h"),
 ]
 
 type Reported = tuple[RoborockDyadDataProtocol | RoborockZeoProtocol, Property[A01Api[Any]]]
@@ -615,6 +707,51 @@ class Q10Vacuum(Unit[Q10PropertiesApi]):
                 raise self.cannot_set(key)
 
 
+class Q7Vacuum(Unit[Q7]):
+    """A vacuum of the series Q7 with the protocol B01. It answers each question and each command."""
+
+    def __init__(self, device: RoborockDevice, api: Q7PropertiesApi) -> None:
+        super().__init__(device, Q7(api), Q7_PROPERTIES)
+        self.speeds = {_label(speed): speed for speed in SCWindMapping}
+
+    @override
+    async def read(self) -> None:
+        self.api.values = await self.api.api.query_values(Q7_VALUES) or B01Props()
+
+    @override
+    def members(self) -> dict[str, Any]:
+        return _vacuum_members(list(self.speeds))
+
+    @override
+    def values(self) -> dict[str, Any]:
+        values = self.api.values
+        return {
+            "type": "Vacuum",
+            "activity": None if values.status is None else Q7_ACTIVITIES.get(values.status),
+            "fanSpeed": None if values.wind is None else _label(values.wind),
+            "batteryLevel": values.battery,
+        }
+
+    @override
+    async def set(self, key: str, value: Value) -> None:
+        api = self.api.api
+        match key, value:
+            case "vacuum.command", "start":
+                await api.start_clean()
+            case "vacuum.command", "pause":
+                await api.pause_clean()
+            case "vacuum.command", "stop":
+                await api.stop_clean()
+            case "vacuum.command", "return_to_base":
+                await api.return_to_dock()
+            case "vacuum.command", "locate":
+                await api.find_me()
+            case "vacuum.fanSpeed", str(speed) if speed in self.speeds:
+                await api.set_fan_speed(self.speeds[speed])
+            case _:
+                raise self.cannot_set(key)
+
+
 class CloudUnit(Unit[A01Api[Any]]):
     """A device that only reports: numbered values, not all of which each model knows.
 
@@ -700,17 +837,14 @@ class Washer(CloudUnit):
         }
 
 
-def is_supported(device: RoborockDevice) -> bool:
-    apis = (device.v1_properties, device.b01_q10_properties, device.dyad, device.zeo)
-    return any(api is not None for api in apis)
-
-
 def unit_of(device: RoborockDevice) -> Unit[Any]:
-    """What a device that is ready and supported is in Reeve."""
+    """What a device that is ready is in Reeve."""
     if device.v1_properties is not None:
         return Vacuum(device, device.v1_properties)
     if device.b01_q10_properties is not None:
         return Q10Vacuum(device, device.b01_q10_properties)
+    if device.b01_q7_properties is not None:
+        return Q7Vacuum(device, device.b01_q7_properties)
     if device.dyad is not None:
         return WetDryVacuum(device, device.dyad)
     assert device.zeo is not None
