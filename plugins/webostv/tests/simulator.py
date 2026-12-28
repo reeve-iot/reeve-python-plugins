@@ -30,6 +30,18 @@ DEVICE_ID = "7d1f8a4e-55f0-4d0c-9c1e-2b1f0c9d3a11"
 WIRED_MAC, WIFI_MAC = "AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02"
 CERTIFICATE = self_signed()
 
+ID = "3f2b8f0e-5d0c-4a55-9d53-5a8f2a6c1c11"
+INFO = {
+    "scope": "Instance",
+    "replicaId": "one",
+    "isMultiReplica": False,
+    "grantedPermissions": ["settings"],
+    "allDeviceTypes": True,
+    "deviceTypes": [],
+    "services": [],
+    "instanceId": ID,
+}
+
 APP_LIST = [
     {"id": "netflix", "title": "Netflix"},
     {"id": "youtube.leanback.v4", "title": "YouTube"},
@@ -50,6 +62,11 @@ class Tv:
 
     def __init__(self, *, has_wss: bool = True) -> None:
         self.has_wss = has_wss
+        self.has_ws = not has_wss
+        """Whether it also answers without encryption, as many TVs do beside the encrypted port."""
+        self.certificate = CERTIFICATE
+        self.given: list[str | None] = []
+        """The keys that were sent to it."""
         self.keys: set[str] = set()
         self.answer: asyncio.Future[bool] | None = None
         """What somebody says to the question on the screen, `None` for nobody there."""
@@ -58,6 +75,8 @@ class Tv:
         self.takes_back = asyncio.Event()
         """Set when the connection was closed before somebody answered, which removes the question from the screen."""
         self.is_booting = False
+        self.redirects = False
+        """Whether the encrypted port sends everybody to the one without encryption."""
         self.refuses: dict[str, str] = {}
         self.commands: list[tuple[str, dict[str, Any]]] = []
         self.packets: list[bytes] = []
@@ -98,9 +117,13 @@ class Tv:
         app.router.add_get("/resources/{path:.*}", self._pointer)
         self.runner = web.AppRunner(app, shutdown_timeout=0.1)
         await self.runner.setup()
-        site = web.TCPSite(self.runner, "127.0.0.1", 0, ssl_context=CERTIFICATE if self.has_wss else None)
-        await site.start()
-        PORTS[WSS if self.has_wss else WS] = self.runner.addresses[0][1]
+        for port, is_there, context in (
+            (WSS, self.has_wss, self.certificate.context),
+            (WS, self.has_ws or not self.has_wss, None),
+        ):
+            if is_there:
+                await web.TCPSite(self.runner, "127.0.0.1", 0, ssl_context=context).start()
+                PORTS[port] = self.runner.addresses[-1][1]
 
     async def switch_off(self) -> None:
         """The TV leaves the network, as most do a moment after they were switched off."""
@@ -120,6 +143,8 @@ class Tv:
                 await socket.send_json(_response(subscriptions[uri], state))
 
     async def _ssap(self, request: web.Request) -> web.WebSocketResponse:
+        if self.redirects and request.secure:
+            raise web.HTTPFound(f"http://127.0.0.1:{WS}/")
         socket = web.WebSocketResponse()
         await socket.prepare(request)
         self.sockets[socket] = {}
@@ -156,6 +181,7 @@ class Tv:
             await socket.send_json(_error(content["id"], "409 register already in progress"))
             return False
         key = content["payload"]["client-key"]
+        self.given.append(key)
         if key not in self.keys:
             self.questions += 1
             self.asks.set()
@@ -217,13 +243,7 @@ class Tv:
                 pass
 
     async def _pointer(self, request: web.Request) -> web.WebSocketResponse:
-        socket = web.WebSocketResponse()
-        await socket.prepare(request)
-        self.sockets[socket] = {}
-        async for _ in socket:
-            pass
-        self.sockets.pop(socket, None)
-        return socket
+        raise AssertionError("The plugin presses no buttons")
 
 
 class Network(asyncio.DatagramProtocol):

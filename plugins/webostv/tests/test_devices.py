@@ -6,7 +6,7 @@ from reeve.testing import Harness, Instance
 
 import simulator
 from main import WebOsTv
-from simulator import DEVICE_ID, LIVE_TV, Tv, magic_packet
+from simulator import DEVICE_ID, INFO, LIVE_TV, Tv, magic_packet
 
 POWER_ON, POWER_OFF = {"mediaplayer.isOn": True}, {"mediaplayer.isOn": False}
 MACS = f"{simulator.WIRED_MAC},{simulator.WIFI_MAC}"
@@ -23,12 +23,15 @@ def playback(token: str) -> dict[str, Any]:
 class DeviceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.reeve = await self.enterAsyncContext(Harness(WebOsTv, "reeve-plugin.json"))
+        self.reeve.answer("host.info", INFO)
+        self.reeve.answer("settings.config.get", {"config": {}})
 
     async def start(self, tv: Tv, *, is_on: bool = True, **configuration: Any) -> Instance:
         if is_on:
             await tv.switch_on()
         self.addAsyncCleanup(tv.switch_off)
         fields = {"host": "127.0.0.1", "clientKey": tv.key(), "deviceId": DEVICE_ID, "name": "LG webOS TV OLED"}
+        fields["certificate"] = tv.certificate.fingerprint if tv.has_wss else ""
         instance = self.reeve.create(**(fields | configuration))
         await instance.start()
         return instance

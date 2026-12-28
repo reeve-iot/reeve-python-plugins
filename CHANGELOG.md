@@ -52,6 +52,10 @@ yet is under `## <plugin> Unreleased`.
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
   the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
+- The plugin remembers the certificate of the TV at the pairing, or at the first connection of an instance that exists
+  already, and sends the key only to a TV that has it. A TV with a new certificate is paired again with the repair.
+- A TV without encryption needs the new option **Allow a TV without encryption**. An instance that uses such a TV
+  already goes on, and its health asks for the choice.
 
 ## fritzbox Unreleased
 
