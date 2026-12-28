@@ -96,6 +96,21 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         return await instance.call("health.get")
 
 
+class AddressTests(unittest.TestCase):
+    def test_the_certificate_is_looked_for_at_the_host_and_port_of_the_address(self) -> None:
+        for address, place in (
+            ("fritz.box", ("fritz.box", 443)),
+            ("fritz.box:8443", ("fritz.box", 8443)),
+            ("[fd00::1]", ("fd00::1", 443)),
+            ("[fd00::1]:8443", ("fd00::1", 8443)),
+            ("https://fritz.box", ("fritz.box", 443)),
+            ("https://fritz.box:8443/", ("fritz.box", 8443)),
+        ):
+            with self.subTest(address), patch.object(connection, "look") as look:
+                connection.certificate_at(address)
+                look.assert_called_once_with(*place)
+
+
 class SessionTests(MainTests):
     async def test_one_session_is_used_until_the_stop_ends_it(self) -> None:
         for has_old_login in (False, True):

@@ -279,7 +279,7 @@ def _reaching(address: str) -> Generator[None]:
 
 
 def _place(address: str) -> tuple[str, int]:
-    parts = urlsplit(address if "://" in address else f"http://{address}")
+    parts = urlsplit(address if "://" in address else f"//{address}")
     return parts.hostname or "", parts.port or 443
 
 
