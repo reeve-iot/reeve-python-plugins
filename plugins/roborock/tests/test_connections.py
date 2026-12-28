@@ -40,12 +40,13 @@ TROUBLES = {
     "not allowed": "does not let the plugin reach",
     "unreachable": "cannot be reached through the proxy",
 }
+LESS_AND_LESS, EACH_MINUTE = [1, 3, 7, 15, 25, 35], [1, 2, 3, 4, 5, 6]
+"""The minutes after the start in which the plugin looks again for the cloud."""
 LIBRARY = "/site-packages/roborock/"
 
 
-async def reachable() -> str | None:
+async def reachable() -> None:
     """Nothing is in the way."""
-    return None
 
 
 def verb(word: str) -> dict[str, Any]:
@@ -762,24 +763,37 @@ class EgressTests(ConnectionTests):
         self.assertIn("cannot be reached through the proxy", (await self.health(instance))["message"])
         self.assertEqual(self.stored()["requests"], [])
 
+    async def looks(self, cloud: Cloud, count: int) -> list[int]:
+        """Starts an instance and gives the minutes in which it looks again for the cloud."""
+        self.storage.clear()
+        start, looks = cloud.now, list[int]()
+        instance = await self.start_instance(cloud)
+        while len(looks) < count:
+            cloud.now += 60
+            before = len(cloud.proxy.asked)
+            await self.reeve.advance(TURN)
+            if len(cloud.proxy.asked) > before:
+                looks.append(round((cloud.now - start) / 60))
+        await self.health(instance)
+        await instance.stop()
+        return looks
+
     async def test_a_server_that_stays_away_is_looked_for_less_and_less(self) -> None:
-        for kind, minutes in {"unreachable": [1, 3, 7, 15, 25, 35], "not allowed": [1, 2, 3, 4, 5, 6]}.items():
+        for kind, minutes in {"unreachable": LESS_AND_LESS, "not allowed": EACH_MINUTE}.items():
             with self.subTest(kind=kind):
-                self.storage.clear()
                 cloud = await self.wired(Q7())
-                start, looks = cloud.now, list[int]()
                 with self.trouble(cloud, kind):
-                    instance = await self.start_instance(cloud)
-                    while len(looks) < len(minutes):
-                        cloud.now += 60
-                        before = len(cloud.proxy.asked)
-                        await self.reeve.advance(TURN)
-                        if len(cloud.proxy.asked) > before:
-                            looks.append(round((cloud.now - start) / 60))
-                    if kind == "unreachable":
-                        self.assertIn("tries again in 10 minutes", (await self.health(instance))["message"])
-                    await instance.stop()
-                self.assertEqual(looks, minutes)
+                    self.assertEqual(await self.looks(cloud, len(minutes)), minutes)
+        self.assertIn("tries again in 10 minutes", self.said[0]["message"])
+
+    async def test_a_look_that_reaches_one_of_the_servers_is_made_less_and_less(self) -> None:
+        for refused, minutes in (("api-eu.roborock.com:443", LESS_AND_LESS), ("euiot.roborock.com:443", EACH_MINUTE)):
+            with self.subTest(refused=refused):
+                cloud = await self.wired(Q7())
+                cloud.proxy.refused = {refused}
+                self.assertEqual(await self.looks(cloud, len(minutes)), minutes)
+                if minutes == EACH_MINUTE:
+                    self.assertEqual(set(cloud.proxy.asked), {refused})
 
     async def test_the_broker_is_back_soon_after_a_trouble_on_the_way(self) -> None:
         cloud = await self.wired(Q7())

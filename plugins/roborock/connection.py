@@ -36,7 +36,7 @@ from roborock.exceptions import (
 )
 from roborock.web_api import IotLoginInfo, RoborockApiClient, UserWebApiClient
 
-from egress import UNREACHABLE, NoWay, check_broker, check_web_server, cloud_session, knock
+from egress import NoWay, Trouble, check_broker, check_web_server, cloud_session, knock
 from household import Appliance, Household
 
 REQUEST_SECONDS = 10
@@ -51,7 +51,7 @@ such times can lie within an hour."""
 RETRY_SECONDS = 60
 """How long the plugin waits before it looks again whether Reeve leads to the cloud."""
 LONGEST_RETRY_SECONDS = 10 * 60
-"""How long that gets when the proxy works and Roborock stays away."""
+"""How long that gets while a look makes or tries a connection to a server of Roborock."""
 DAY_SECONDS = 24 * 60 * 60
 DAILY_REQUESTS = 40
 """How many requests there may be in a day, those for the names of rooms included."""
@@ -202,7 +202,7 @@ def _never() -> Asked:
     return Asked(answeredAt=0, triedAt=0, unanswered=0)
 
 
-type Knock = Callable[[], Awaitable[str | None]]
+type Knock = Callable[[], Awaitable[Trouble | None]]
 """Says why a question would not leave Reeve, if so."""
 
 
@@ -231,6 +231,7 @@ class Store(Cache):
         """Why Reeve did not lead to the cloud when something was to be asked last."""
         self._knocked_at = 0.0
         self._pause = RETRY_SECONDS
+        self._has_left = False
         self.is_list_old = False
         """Whether the list of devices was not asked for because of that or of the limit of a day."""
         self.unnamed: set[str] = set()
@@ -302,9 +303,11 @@ class Store(Cache):
     async def look(self, knock: Knock) -> None:
         """Finds out whether a question would leave Reeve. One that would not is not asked and does not count."""
         if self.is_open:
-            before, self.trouble = self.trouble, await knock() or ""
-            stays_away = before == self.trouble == UNREACHABLE
-            self._pause = min(2 * self._pause, LONGEST_RETRY_SECONDS) if stays_away else RETRY_SECONDS
+            trouble, had_left = await knock(), self._has_left
+            self.trouble = "" if trouble is None else trouble.text
+            self._has_left = trouble is not None and trouble.has_left
+            is_again = had_left and self._has_left
+            self._pause = min(2 * self._pause, LONGEST_RETRY_SECONDS) if is_again else RETRY_SECONDS
             self._knocked_at = time.time()
 
     @property
