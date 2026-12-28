@@ -146,6 +146,43 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  sonar:
+    name: SonarCloud
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HAS_TOKEN: ${{ secrets.SONAR_TOKEN != '' }}
+    steps:
+      - name: Say that nothing is analysed
+        if: ${{ env.HAS_TOKEN != 'true' }}
+        run: |
+          echo "::notice title=SonarCloud::Not analysed: the secret SONAR_TOKEN is not set."
+          echo "**Not analysed.** The secret \`SONAR_TOKEN\` is not set." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Measure the test coverage
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        run: |
+          set -euo pipefail
+          for project in tools plugins/*; do
+            echo "::group::$project"
+            (cd "$project" && uv run --locked --isolated --python 3.14 --with pytest-cov pytest \
+              --cov=. --cov-report="xml:$GITHUB_WORKSPACE/coverage/$(basename "$project").xml")
+            echo "::endgroup::"
+          done
+      - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
   result:
     name: Result
     needs: [plan, tools, check]

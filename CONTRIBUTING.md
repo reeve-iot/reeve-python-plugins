@@ -79,6 +79,12 @@ both platforms, the package. A change to anything the plugins share, such as `ru
 workflow, checks all of them, and so does a run started by hand. The Markdown files in the root, `LICENSE`, `NOTICE`,
 `renovate.json` and `.gitignore` check none.
 
+SonarCloud analyses the code and its test coverage when the repository has the secret `SONAR_TOKEN`. Without it the job is
+green too, and a notice in the run says that nothing was analysed. The project is described in `sonar-project.properties`.
+
+CodeRabbit reviews a pull request once, when it is opened. Comment `@coderabbitai review` to review the commits since
+then. Its settings live in `.coderabbit.yaml`.
+
 ## Porting an integration
 
 A port is written anew on the device library of the integration. It contains no copy of Home Assistant's own classes.
