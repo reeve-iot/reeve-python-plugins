@@ -63,10 +63,10 @@ uv run --project tools tools/leave_out.py run roborock build/roborock-package/la
 ```
 
 `remove` fails when the package has another version or other files, so look at the new version before you change the
-table. It changes the build in place: after a failure, or to run it again, build again first. `check` looks for the
-files and the names from the code in the package for both platforms and allows no archive in it, and `run` runs the
-tests of the plugin with the code and the packages in it. Say in `notices/<package>.txt` and in [NOTICE](NOTICE) what
-was left out and why.
+table. The same goes for a file under `repeated`, of which the plugin has a part in its own code. It changes the build
+in place: after a failure, or to run it again, build again first. `check` looks for the files and the names from the
+code in the package for both platforms and allows no archive in it, and `run` runs the tests of the plugin with the code
+and the packages in it. Say in `notices/<package>.txt` and in [NOTICE](NOTICE) what was left out and why.
 
 To move to another release of the SDK, change `SDK_VERSION` in both `ci.yml` and `release.yml`, the version of
 `reeve-plugin` in `pyproject.toml` and `minSdkVersion` in `reeve-plugin.json` of each plugin, the versions in the commands

@@ -10,9 +10,13 @@
 
 Another version or another file fails the build, so that somebody looks before an update brings the code back. The marks
 are names from the code, which no file of the package may have.
+
+A plugin that repeats code of a file which is kept names the file and its SHA-256 under
+`[tool.leave-out.some-package.repeated]`, and another content of it fails the build too.
 """
 
 import argparse
+import hashlib
 import io
 import os
 import shutil
@@ -56,6 +60,8 @@ class LeftOut:
     directory: PurePosixPath
     files: frozenset[str]
     marks: tuple[str, ...]
+    repeated: dict[str, str]
+    """The SHA-256 of files that are kept, by their path. The plugin has code of its own in place of a part of them."""
 
     @property
     def names(self) -> frozenset[str]:
@@ -96,6 +102,7 @@ def read(project: Path) -> list[LeftOut]:
             PurePosixPath(table["directory"]),
             frozenset(table["files"]),
             tuple(table["marks"]),
+            table.get("repeated", {}),
         )
         for package, table in tables.items()
     ]
@@ -120,6 +127,10 @@ def _remove(build: Path, entry: LeftOut) -> None:
             raise LeaveOutError(f"{copy.parent} has {entry.package} {version} beside {entry.version}.")
     for copy in copies:
         found = copy / "RECORD"
+        for path, digest in entry.repeated.items():
+            file = copy.parent / path
+            if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+                raise LeaveOutError(f"{file} is not the one that the plugin was written for. Compare the two first.")
         directory = found.parents[1] / entry.directory
         files: set[str] = {file.relative_to(directory).as_posix() for file in directory.rglob("*") if file.is_file()}
         if files.symmetric_difference(entry.files):

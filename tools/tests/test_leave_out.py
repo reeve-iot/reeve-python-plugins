@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import io
 import tarfile
 import zipfile
@@ -15,6 +16,7 @@ PART = LeftOut(
     PurePosixPath("some/part"),
     frozenset({"__init__.py", "deep/code.py"}),
     ("_read_part", "draw_part"),
+    {"some/kept.py": hashlib.sha256(b"").hexdigest()},
 )
 KEPT = [f"{platform}/packages/some/__init__.py" for platform in PLATFORMS]
 
@@ -81,6 +83,18 @@ def test_a_second_copy_with_another_version_fails(builds: Path, version: str) ->
     other.mkdir(parents=True)
     (other / "RECORD").write_text("some/part/__init__.py,,0\n")
     with pytest.raises(LeaveOutError, match=f"has some-package {version}"):
+        leave_out.remove(builds, [PART])
+    assert (builds / PLATFORMS[1] / "packages/some/part").is_dir()
+
+
+@pytest.mark.parametrize("change", ["changed", "gone"])
+def test_a_file_that_the_plugin_repeats_has_to_be_the_same(builds: Path, change: str) -> None:
+    file = builds / PLATFORMS[1] / "packages/some/kept.py"
+    if change == "changed":
+        file.write_text("new = 1\n")
+    else:
+        file.unlink()
+    with pytest.raises(LeaveOutError, match=r"some/kept\.py is not the one"):
         leave_out.remove(builds, [PART])
     assert (builds / PLATFORMS[1] / "packages/some/part").is_dir()
 
@@ -156,6 +170,7 @@ def test_the_table_of_a_plugin_is_read(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(
         '[tool.leave-out.some-package]\nversion = "1.2.3"\ndirectory = "some/part"\n'
         'files = ["__init__.py", "deep/code.py"]\nmarks = ["_read_part", "draw_part"]\n'
+        f'[tool.leave-out.some-package.repeated]\n"some/kept.py" = "{PART.repeated["some/kept.py"]}"\n'
     )
     assert leave_out.read(tmp_path) == [PART]
     (tmp_path / "pyproject.toml").write_text("[project]\n")
