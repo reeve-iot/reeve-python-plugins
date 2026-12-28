@@ -62,8 +62,8 @@ class Roborock(PollingPlugin):
     interval = 30
     absence: str | None = None
     """Why the devices of the account are not known."""
-    is_behind = False
-    """Whether new devices or names of rooms can be missing because of the limit of a day."""
+    behind = ""
+    """Why new devices or names of rooms can be missing."""
     refusal: str | None = ""
     """What is wrong with the sign-in. It is empty at first, so that an issue of an earlier run is taken back."""
 
@@ -191,7 +191,7 @@ class Roborock(PollingPlugin):
                 await self._load()
             if self.account.devices is None:
                 await self._join()
-            elif self.store.is_behind and self.store.has_requests_left:
+            elif self.store.is_behind and self.store.is_open:
                 await self._catch_up()
         try:
             async with asyncio.timeout_at(self._starts_until):
@@ -199,9 +199,12 @@ class Roborock(PollingPlugin):
         except TimeoutError:
             _log.warning("Not all devices answered during the start.")
         self._starts_until = None
-        if self.store.is_behind and not self.is_behind:
-            _log.warning("%s %s", ASKED_ALL_DAY, GOES_ON)
-        self.is_behind = self.store.is_behind
+        behind = ""
+        if self.store.is_behind:
+            behind = f"{self.store.trouble if self.store.has_requests_left else ASKED_ALL_DAY} {GOES_ON}"
+        if behind and behind != self.behind:
+            _log.warning("%s", behind)
+        self.behind = behind
         self.devices = [unit for unit in self.units if not unit.is_odd]
         if self.account.is_accepted_again() and self.refusal:
             self.refusal = None
@@ -224,8 +227,7 @@ class Roborock(PollingPlugin):
         if not message:
             waiting = [f"{device.name} did not answer yet." for device in self._waiting]
             missed = [f"{unit.name} {unit.trouble}." for unit in self.units if unit.is_missed]
-            behind = [ASKED_ALL_DAY, GOES_ON] if self.is_behind else []
-            message = " ".join(waiting + missed + behind)
+            message = " ".join([*waiting, *missed, self.behind or self.account.trouble]).strip()
         if message:
             return {"status": "Degraded", "message": message}
         return await super().health_get(host, request)

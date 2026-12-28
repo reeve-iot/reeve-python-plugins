@@ -90,6 +90,8 @@ class Proxy:
         """The port on this computer for each server and port, such as `api-eu.roborock.com:443`."""
         self.asked: list[str] = []
         self.refuses = False
+        self.trouble = ""
+        """What is wrong with it: `hangs`, `closes`, `login` or `unreachable`."""
         self._clients: set[asyncio.StreamWriter] = set()
 
     async def listen(self) -> None:
@@ -126,19 +128,26 @@ class Proxy:
         writer.close()
 
     async def _greet(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> int | None:
+        if self.trouble == "hangs":
+            await reader.read()
+        if self.trouble in ("hangs", "closes"):
+            return None
         version, count = await reader.readexactly(2)
         assert version == SOCKS
         assert 2 in await reader.readexactly(count)
         writer.write(bytes([SOCKS, 2]))
         await reader.readexactly(1)
         login = [(await reader.readexactly((await reader.readexactly(1))[0])).decode() for _ in range(2)]
-        writer.write(bytes([1, login != [USER, PASSWORD]]))
         assert login == [USER, PASSWORD]
+        writer.write(bytes([1, self.trouble == "login"]))
+        if self.trouble == "login":
+            return None
         assert await reader.readexactly(4) == bytes([SOCKS, CONNECT, 0, NAME])
         name = (await reader.readexactly((await reader.readexactly(1))[0])).decode()
         server = f"{name}:{int.from_bytes(await reader.readexactly(2))}"
         self.asked.append(server)
-        status = NOT_ALLOWED if self.refuses else OK if server in self.servers else UNREACHABLE
+        is_there = server in self.servers and self.trouble != "unreachable"
+        status = NOT_ALLOWED if self.refuses else OK if is_there else UNREACHABLE
         writer.write(bytes([SOCKS, status, 0, 1, 0, 0, 0, 0, 0, 0]))
         return self.servers[server] if status == OK else None
 

@@ -70,7 +70,9 @@ The connection to a vacuum in the home network is direct.
 Roborock blocks an address that asks its cloud too often. The plugin keeps the list of devices, encrypted, and asks for
 it only when it starts, at most every 40 minutes and 40 times in a day, however often it is restarted. The names of
 rooms that the list lacks, which are those of a shared vacuum, count too. A start that is given up before the answer
-came may ask once more. When Reeve cannot store the time of a question, the plugin goes on with what it knows.
+came may ask once more. A question for which the proxy of Reeve leads to no server is not asked and does not count: the
+plugin looks again after a minute, and the health of the instance says what is in the way. When Reeve cannot store the
+time of a question, the plugin goes on with what it knows.
 
 When the questions of a day are used up, the plugin goes on with the devices it knows, and the health of the instance
 says that new ones and names of rooms can be missing. It asks for them by itself as soon as it may, while the devices

@@ -97,6 +97,10 @@ class Broker(MqttSession):
     def health_manager(self) -> HealthManager:
         return self._session.health_manager
 
+    @property
+    def trouble(self) -> str:
+        return self._session.trouble
+
     def is_accepted_again(self) -> bool:
         """Whether the broker took the sign-in after it had refused it. Says so once."""
         is_so = self._was_refused and self.connected

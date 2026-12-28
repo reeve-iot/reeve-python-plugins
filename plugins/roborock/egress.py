@@ -4,8 +4,10 @@ The proxy knows which servers the manifest names, and Reeve shows the connection
 so it is asked for before each connection. There is no way around it: without a proxy there is no connection.
 """
 
+import asyncio
 import logging
 import re
+import socket
 import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -18,10 +20,14 @@ from aiohttp_socks import ProxyConnectionError, ProxyConnector, ProxyError, Prox
 from reeve import Host, HostError, PluginError
 from roborock.mqtt.roborock_session import CLIENT_KEEPALIVE, RoborockMqttSession
 from roborock.mqtt.session import MqttParams
+from yarl import URL
 
 _NAME = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.roborock\.com"
 _WEB_SERVER = re.compile(rf"https://{_NAME}(?::[0-9]+)?/?", re.ASCII | re.IGNORECASE)
 _BROKER = re.compile(rf"ssl://{_NAME}:[0-9]+", re.ASCII | re.IGNORECASE)
+KNOCK_SECONDS = 5
+"""How long the proxy has to open a connection before the cloud is asked something."""
+SILENT = "The proxy of Reeve, through which the plugin reaches the cloud, does not answer."
 _NOT_ALLOWED = 2
 """The answer of a SOCKS5 proxy for a server that the plugin was not given."""
 
@@ -29,10 +35,24 @@ _log = logging.getLogger(__name__)
 _mqtt_log = logging.getLogger(f"{__name__}.mqtt")
 _mqtt_log.setLevel(logging.WARNING)
 logging.getLogger("python_socks").setLevel(logging.INFO)
+logging.getLogger("socks").setLevel(logging.INFO)
 
 
 class NoWay(aiohttp.ClientError):
     """Reeve does not let the plugin out. The text is for people."""
+
+
+def _without_a_way(error: HostError) -> str:
+    return f"Reeve gives the plugin no way to the cloud of Roborock: {error.message}"
+
+
+def _refusal(code: int | None) -> str:
+    """What the answer of the proxy means, which has no code when it did not even take the login."""
+    if code is None:
+        return "The proxy of Reeve refused the connection to the cloud of Roborock."
+    if code == _NOT_ALLOWED:
+        return "Reeve does not let the plugin reach this server of Roborock."
+    return "The proxy of Reeve could not reach the server of Roborock."
 
 
 def check_web_server(url: str | None) -> None:
@@ -63,18 +83,40 @@ class ReeveConnector(ProxyConnector):
             self._proxy_username, self._proxy_password = proxy["username"], proxy["password"]
             return await super()._connect_via_proxy(*args, **kwargs)
         except HostError as error:
-            raise NoWay(f"Reeve gives the plugin no way to the cloud of Roborock: {error.message}") from None
+            raise NoWay(_without_a_way(error)) from None
 
     @override
     async def _wrap_create_connection(self, *args: Any, **kwargs: Any) -> Any:
         try:
             return await super()._wrap_create_connection(*args, **kwargs)
         except ProxyError as error:
-            if error.error_code == _NOT_ALLOWED:
-                raise NoWay("Reeve does not let the plugin reach this server of Roborock.") from None
-            raise aiohttp.ClientConnectionError("The proxy of Reeve could not reach the server") from None
+            raise NoWay(_refusal(error.error_code)) from None
         except ProxyConnectionError, ProxyTimeoutError:
-            raise NoWay("The proxy of Reeve, through which the plugin reaches the cloud, does not answer.") from None
+            raise NoWay(SILENT) from None
+
+    async def knock(self, host: str, port: int) -> str | None:
+        """Why the proxy leads to no connection to a server, if so. The server is told nothing."""
+        try:
+            async with asyncio.timeout(KNOCK_SECONDS):
+                address: Any = (socket.AF_INET, socket.SOCK_STREAM, 0, "", (host, port))
+                transport, _ = await self._wrap_create_connection(
+                    addr_infos=[address], req=None, timeout=aiohttp.ClientTimeout()
+                )
+        except NoWay as error:
+            return str(error)
+        except TimeoutError:
+            return SILENT
+        except OSError:
+            return _refusal(None)
+        transport.abort()
+        return None
+
+
+async def knock(session: aiohttp.ClientSession, server: str) -> str | None:
+    """Looks before a question whether it would leave Reeve, as Roborock blocks an address that asks too often."""
+    connector, url = session.connector, URL(server)
+    assert isinstance(connector, ReeveConnector) and url.host is not None and url.port is not None
+    return await connector.knock(url.host, url.port)
 
 
 class ReeveMqttSession(RoborockMqttSession):
@@ -87,6 +129,8 @@ class ReeveMqttSession(RoborockMqttSession):
     def __init__(self, host: Host, params: MqttParams) -> None:
         super().__init__(params)
         self._reeve = host
+        self.trouble = ""
+        """Why Reeve leads to no connection to the broker."""
 
     @override
     @asynccontextmanager
@@ -96,7 +140,7 @@ class ReeveMqttSession(RoborockMqttSession):
         try:
             proxy = await self._reeve.egress_proxy()
         except HostError as error:
-            _log.warning("Reeve gives the plugin no way to the cloud of Roborock: %s", error.message)
+            self._tell(_without_a_way(error))
             raise aiomqtt.MqttError("There is no proxy") from None
         verify = ssl.CERT_REQUIRED if params.verify_tls else ssl.CERT_NONE
         try:
@@ -119,15 +163,35 @@ class ReeveMqttSession(RoborockMqttSession):
                 timeout=params.timeout,
                 logger=_mqtt_log,
             ) as client:
+                self._tell("")
                 async with self._client_lock:
                     self._client = client
                     for topic in self._client_subscribed_topics:
                         self._diagnostics.increment("resubscribe")
                         await client.subscribe(topic)
                 yield client
+        except aiomqtt.MqttError as error:
+            if isinstance(cause := error.__context__, socks.ProxyError):
+                self._tell(_reason(cause))
+            raise
         finally:
             async with self._client_lock:
                 self._client = None
+
+    def _tell(self, trouble: str) -> None:
+        if trouble and trouble != self.trouble:
+            _log.warning("%s", trouble)
+        self.trouble = trouble
+
+
+def _reason(error: socks.ProxyError) -> str:
+    """The library wraps its own errors, and has the code of an answer only at the beginning of a text."""
+    while isinstance(error.socket_err, socks.ProxyError):
+        error = error.socket_err
+    if isinstance(error, socks.ProxyConnectionError) or isinstance(error.socket_err, TimeoutError):
+        return SILENT
+    code = re.match("0x([0-9a-f]{2}):", str(error.msg)) if isinstance(error, socks.SOCKS5Error) else None
+    return _refusal(None if code is None else int(code[1], 16))
 
 
 def cloud_session(host: Host, seconds: float) -> aiohttp.ClientSession:
