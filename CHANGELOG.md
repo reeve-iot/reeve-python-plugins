@@ -46,7 +46,7 @@ yet is under `## <plugin> Unreleased`.
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
   the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
 
-## webostv Unreleased
+## webostv 1.1.0 - 2026-12-28
 
 ### Changed
 
