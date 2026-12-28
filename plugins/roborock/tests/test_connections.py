@@ -17,13 +17,35 @@ from roborock.testing import DyadSimulator, Q10VacuumSimulator
 
 import household
 from cases import RoborockTests
-from connection import DAILY_REQUESTS, HOME_INTERVAL_SECONDS, UNANSWERED_REQUESTS, Store
+from connection import (
+    DAILY_REQUESTS,
+    DAY_SECONDS,
+    HOME_INTERVAL_SECONDS,
+    LONGEST_RETRY_SECONDS,
+    RETRY_SECONDS,
+    UNANSWERED_REQUESTS,
+    Store,
+)
 from internet import server_context
 from main import SIGN_IN_REFUSED
-from simulator import Q7, Cloud, ListeningVacuum, properties
+from simulator import Q7, Cloud, ListeningVacuum, Vacuum, properties
 
 TURN = 30
+TROUBLES = {
+    "no proxy": "gives the plugin no way",
+    "away": "does not answer",
+    "hangs": "cannot be reached through the proxy",
+    "closes": "refused the connection",
+    "login": "refused the connection",
+    "not allowed": "does not let the plugin reach",
+    "unreachable": "cannot be reached through the proxy",
+}
 LIBRARY = "/site-packages/roborock/"
+
+
+async def reachable() -> str | None:
+    """Nothing is in the way."""
+    return None
 
 
 def verb(word: str) -> dict[str, Any]:
@@ -380,6 +402,27 @@ class CopyTests(ConnectionTests):
         self.assertTrue(self.reeve.online["q7"])
         self.assertEqual(cloud.home_requests, 1)
 
+    async def test_a_copy_that_takes_the_account_back_goes_on_with_the_count_of_the_other(self) -> None:
+        cloud, instance = await self.start_wired(Q7())
+        self.reeve.answer("connection.acquire", {"held": False})
+        await instance.call("connection.lost", {"resourceId": "account"})
+        requests = [cloud.now - number for number in range(DAILY_REQUESTS - 1)]
+        self.store(requests=requests)
+        await self.reeve.advance(2 * TURN)
+        self.assertEqual(self.stored()["requests"], requests)
+
+        self.reeve.answer("storage.read.open", reeve.HostError("The storage is away.", "STORAGE_UNAVAILABLE"))
+        self.reeve.answer("connection.acquire", {"held": True})
+        await self.reeve.advance(2 * TURN)
+        self.assertEqual(self.stored()["requests"], requests)
+        self.reeve.answer("storage.read.open", self._read)
+        cloud.now += HOME_INTERVAL_SECONDS
+        with cloud.forget_requests():
+            await self.reeve.advance(4 * TURN)
+
+        self.assertTrue(self.reeve.online["q7"])
+        self.assertEqual(self.stored()["requests"], [*requests, cloud.now])
+
 
 class OddAnswerTests(ConnectionTests):
     async def test_a_vacuum_that_cannot_be_understood_is_tried_again_and_leaves_the_others_alone(self) -> None:
@@ -460,7 +503,7 @@ class RoomTests(ConnectionTests):
 
         ask = AsyncMock(side_effect=answer)
 
-        answers = await asyncio.gather(store.rooms("home", ask), store.rooms("home", ask))
+        answers = await asyncio.gather(store.rooms("home", ask, reachable), store.rooms("home", ask, reachable))
 
         self.assertEqual([[room.name for room in rooms] for rooms in answers], [["Attic"], ["Attic"]])
         self.assertEqual(ask.await_count, 1)
@@ -494,12 +537,70 @@ class RoomTests(ConnectionTests):
             await self.start_instance(cloud)
         self.assertEqual(cloud.room_requests, 1)
 
+    async def test_names_of_rooms_that_had_to_wait_for_the_next_day_are_asked_for_then(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        robot.custom_handlers["get_room_mapping"] = Mock(return_value=[[16, "2362048"], [19, "4711"]])
+        cloud.now += HOME_INTERVAL_SECONDS
+        first = cloud.now - 1000
+        self.store(requests=[first] * (DAILY_REQUESTS - 1))
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+        self.assertEqual((cloud.home_requests, cloud.room_requests), (2, 0))
+        self.assertIn("names of rooms", (await self.health(instance))["message"])
+
+        cloud.now = first + DAY_SECONDS
+        await self.reeve.advance(4 * TURN)
+
+        self.assertEqual((cloud.home_requests, cloud.room_requests), (3, 1))
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+    async def test_a_chosen_room_stays_chosen_when_the_names_come(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        robot.custom_handlers["get_room_mapping"] = Mock(return_value=[[16, "2362048"], [19, "4711"]])
+        self.store(requests=[cloud.now - 1000] * DAILY_REQUESTS)
+        instance = await self.start_instance(cloud)
+        connects = robot.connects
+        await instance.command("vacuum", {"vacuum.selectedAreas": ["Kitchen"]})
+
+        cloud.now += DAY_SECONDS
+        await self.reeve.advance(4 * TURN)
+        self.assertEqual((cloud.room_requests, robot.connects), (1, connects))
+        await instance.command("vacuum", {"vacuum.command": verb("start")})
+
+        self.assertEqual(robot.commands[-1], ("app_segment_clean", [{"segments": [16]}]))
+
+    async def test_names_that_are_known_are_not_missed_when_the_day_is_used_up(self) -> None:
+        robots = [Vacuum(f"shared-{number}", f"Shared {number}") for number in range(3)]
+        cloud = await self.listen(*robots)
+        cloud.shared = {robot.duid for robot in robots}
+        cloud.nameless = {18}
+        await (await self.start_instance(cloud)).stop()
+        cloud.now += HOME_INTERVAL_SECONDS
+        first = cloud.now
+        self.store(requests=[first - number * 2000 for number in range(DAILY_REQUESTS)])
+        asked = cloud.shared_requests
+        self.assertEqual(asked, 3)
+        with cloud.forget_requests():
+            instance = await self.start_instance(cloud)
+
+        for _ in range(3 * 24):
+            cloud.now += 60 * 60
+            with cloud.forget_requests():
+                await self.reeve.advance(2 * TURN)
+
+        self.assertEqual((cloud.home_requests, cloud.shared_requests), (2, asked))
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
     async def test_questions_for_rooms_count_for_the_day_too(self) -> None:
         store = Store(Mock(storage_put=AsyncMock()), "account")
         ask = AsyncMock(return_value=[HomeDataRoom(4711, "Attic")])
 
         for number in range(DAILY_REQUESTS + 5):
-            await store.rooms(f"place {number}", ask)
+            await store.rooms(f"place {number}", ask, reachable)
 
         self.assertEqual(ask.await_count, DAILY_REQUESTS)
         self.assertFalse(store.may_ask)
@@ -542,6 +643,221 @@ class EgressTests(ConnectionTests):
         instance = await self.start_instance(cloud)
         self.assertIn("does not let the plugin reach", (await self.health(instance))["message"])
 
+    @contextmanager
+    def trouble(self, cloud: Cloud, kind: str) -> Generator[None]:
+        """What can be wrong on the way, after which nothing has reached Roborock."""
+        proxy = cloud.proxy
+        match kind:
+            case "no proxy":
+                self.reeve.answer("egress.proxy", reeve.HostError("There is no proxy.", "INVALID_OPERATION"))
+            case "away":
+                self.reeve.answer("egress.proxy", proxy.answer | {"port": 1})
+            case "not allowed":
+                proxy.refuses = True
+            case _:
+                proxy.trouble = kind
+        with patch("egress.KNOCK_SECONDS", 0.2):
+            yield
+        proxy.refuses, proxy.trouble = False, ""
+        self.reeve.answer("egress.proxy", proxy.answer)
+
+    async def test_a_question_that_never_left_does_not_count(self) -> None:
+        for kind, reason in TROUBLES.items():
+            with self.subTest(kind=kind):
+                self.storage.clear()
+                cloud = await self.wired(Q7())
+                with self.trouble(cloud, kind):
+                    instance = await self.start_instance(cloud)
+                    message = (await self.health(instance))["message"]
+                    self.assertIn(reason, message)
+                    self.assertIn("tries again in a minute", message)
+                    self.assertEqual((cloud.home_requests, self.stored()["requests"]), (0, []))
+                    knocks = len(cloud.proxy.asked)
+                    await self.reeve.advance(TURN)
+                    self.assertEqual(len(cloud.proxy.asked), knocks)
+
+                cloud.now += RETRY_SECONDS
+                await self.reeve.advance(TURN)
+                self.assertTrue(self.reeve.online["q7"])
+                self.assertEqual(len(self.stored()["requests"]), 1)
+                self.assertEqual(await self.health(instance), {"status": "Healthy"})
+                await instance.stop()
+
+    async def test_a_proxy_that_is_away_for_a_day_uses_up_nothing(self) -> None:
+        cloud = await self.wired(Q7())
+        with self.trouble(cloud, "unreachable"):
+            instance = await self.start_instance(cloud)
+            for number in range(100):
+                cloud.now += 15 * 60
+                if number % 4 == 0:
+                    await instance.stop()
+                    instance = await self.start_instance(cloud)
+                before = len(cloud.proxy.asked)
+                await self.reeve.advance(TURN)
+                self.assertLessEqual(len(cloud.proxy.asked) - before, 1)
+        self.assertEqual((cloud.home_requests, self.stored()["requests"]), (0, []))
+
+        cloud.now += LONGEST_RETRY_SECONDS
+        await self.reeve.advance(TURN)
+        self.assertTrue(self.reeve.online["q7"])
+
+    async def test_a_trouble_on_the_way_is_named_with_a_known_list_too(self) -> None:
+        for kind, reason in TROUBLES.items():
+            for is_due in (False, True):
+                with self.subTest(kind=kind, is_due=is_due):
+                    self.storage.clear()
+                    cloud = await self.wired(Q7())
+                    await (await self.start_instance(cloud)).stop()
+                    requests = self.stored()["requests"]
+                    if is_due:
+                        cloud.now += HOME_INTERVAL_SECONDS
+                        cloud.robots["q10"] = Q10("q10")
+                    with self.trouble(cloud, kind), cloud.forget_requests():
+                        instance = await self.start_instance(cloud)
+                        if kind != "hangs" or is_due:
+                            self.assertIn(reason, (await self.health(instance))["message"])
+                        self.assertEqual(self.stored()["requests"], requests)
+                    if is_due:
+                        cloud.now += RETRY_SECONDS
+                        with cloud.forget_requests():
+                            await self.reeve.advance(TURN)
+                        self.assertIn("q10", self.reeve.devices)
+                        self.assertEqual(len(self.stored()["requests"]), len(requests) + 1)
+                    await instance.stop()
+
+    async def test_names_of_rooms_that_never_left_are_asked_for_again(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        requests = self.stored()["requests"]
+        robot.custom_handlers["get_room_mapping"] = Mock(return_value=[[16, "2362048"], [19, "4711"]])
+        with self.trouble(cloud, "not allowed"):
+            instance = await self.start_instance(cloud)
+            self.assertEqual((cloud.room_requests, self.stored()["requests"]), (0, requests))
+            self.assertIn("names of rooms", (await self.health(instance))["message"])
+
+        cloud.now += RETRY_SECONDS
+        await self.reeve.advance(4 * TURN)
+        self.assertEqual((cloud.room_requests, len(self.stored()["requests"])), (1, len(requests) + 1))
+
+    async def test_the_second_server_is_looked_at_too(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        await (await self.start_instance(cloud)).stop()
+        requests = self.stored()["requests"]
+        robot.custom_handlers["get_room_mapping"] = Mock(return_value=[[16, "2362048"], [19, "4711"]])
+        cloud.proxy.unreachable = {"api-eu.roborock.com:443"}
+        message = ""
+        for _ in range(20):
+            cloud.now += 15 * 60
+            instance = await self.start_instance(cloud)
+            message = (await self.health(instance))["message"]
+            await instance.stop()
+        self.assertIn("cannot be reached through the proxy", message)
+        self.assertIn("missing until the cloud is reached", message)
+        self.assertEqual(self.stored()["requests"], requests)
+
+        self.storage.clear()
+        instance = await self.start_instance(cloud)
+        self.assertIn("cannot be reached through the proxy", (await self.health(instance))["message"])
+        self.assertEqual(self.stored()["requests"], [])
+
+    async def test_a_server_that_stays_away_is_looked_for_less_and_less(self) -> None:
+        for kind, minutes in {"unreachable": [1, 3, 7, 15, 25, 35], "not allowed": [1, 2, 3, 4, 5, 6]}.items():
+            with self.subTest(kind=kind):
+                self.storage.clear()
+                cloud = await self.wired(Q7())
+                start, looks = cloud.now, list[int]()
+                with self.trouble(cloud, kind):
+                    instance = await self.start_instance(cloud)
+                    while len(looks) < len(minutes):
+                        cloud.now += 60
+                        before = len(cloud.proxy.asked)
+                        await self.reeve.advance(TURN)
+                        if len(cloud.proxy.asked) > before:
+                            looks.append(round((cloud.now - start) / 60))
+                    if kind == "unreachable":
+                        self.assertIn("tries again in 10 minutes", (await self.health(instance))["message"])
+                    await instance.stop()
+                self.assertEqual(looks, minutes)
+
+    async def test_the_broker_is_back_soon_after_a_trouble_on_the_way(self) -> None:
+        cloud = await self.wired(Q7())
+        with (
+            patch("roborock.mqtt.roborock_session.MIN_BACKOFF_INTERVAL", timedelta(milliseconds=1)),
+            patch("roborock.mqtt.roborock_session.BACKOFF_MULTIPLIER", 10_000_000),
+            patch("egress.BROKER_PAUSES", dict.fromkeys((False, True), timedelta(milliseconds=1))),
+        ):
+            for kind in ("not allowed", "unreachable"):
+                with self.subTest(kind=kind):
+                    instance = await self.start_instance(cloud)
+                    with self.trouble(cloud, kind):
+                        asked = len(cloud.proxy.asked)
+                        cloud.broker.hang_up()
+                        await until(lambda asked=asked: len(cloud.proxy.asked) > asked + 3)
+                        self.assertIn(TROUBLES[kind], (await self.health(instance))["message"])
+                    await until(lambda: cloud.broker.connections)
+                    await instance.stop()
+
+    async def test_a_broker_that_is_not_available_is_no_trouble_of_the_proxy(self) -> None:
+        cloud = await self.wired(Q7())
+        await (await self.start_instance(cloud)).stop()
+
+        async def decline(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            """Answers a sign-in with the code for a server that is not available."""
+            await reader.read(1)
+            writer.write(bytes([0x20, 3, 0, 136, 0]))
+            writer.close()
+
+        closing = await asyncio.start_server(decline, "127.0.0.1", 0, ssl=server_context())
+        self.addCleanup(closing.close)
+        with patch("roborock.devices.device.MIN_BACKOFF_INTERVAL", timedelta()):
+            with self.trouble(cloud, "not allowed"):
+                instance = await self.start_instance(cloud)
+                self.assertIn("does not let the plugin reach", (await self.health(instance))["message"])
+            cloud.proxy.servers["mqtt-eu-2.roborock.com:8883"] = closing.sockets[0].getsockname()[1]
+            asked = len(cloud.proxy.asked)
+            await until(lambda: len(cloud.proxy.asked) > asked + 3)
+
+        self.assertEqual((await self.health(instance))["message"], "Seven did not answer yet.")
+        await instance.stop()
+
+    async def test_a_trouble_that_is_over_is_not_named_any_more(self) -> None:
+        robot = ListeningVacuum()
+        cloud = await self.wired(robot)
+        cloud.nameless = {18}
+        await (await self.start_instance(cloud)).stop()
+        self.store(home={"answeredAt": cloud.now + HOME_INTERVAL_SECONDS, "triedAt": 0, "unanswered": 0})
+        cloud.now += HOME_INTERVAL_SECONDS
+        with self.trouble(cloud, "unreachable"):
+            instance = await self.start_instance(cloud)
+            self.assertIn("cannot be reached", (await self.health(instance))["message"])
+        with patch("roborock.devices.device.MIN_BACKOFF_INTERVAL", timedelta()):
+            await instance.stop()
+            instance = await self.start_instance(cloud)
+        cloud.now += RETRY_SECONDS
+        await self.reeve.advance(4 * TURN)
+
+        self.assertEqual(await self.health(instance), {"status": "Healthy"})
+
+    async def test_the_limit_of_the_day_is_named_after_a_trouble_too(self) -> None:
+        cloud = await self.wired(Q7())
+        await (await self.start_instance(cloud)).stop()
+        cloud.now += HOME_INTERVAL_SECONDS
+        self.store(requests=[cloud.now - 1000] * DAILY_REQUESTS)
+        with self.trouble(cloud, "unreachable"):
+            instance = await self.start_instance(cloud)
+            message = (await self.health(instance))["message"]
+            self.assertIn("40 times in a day", message)
+            self.assertEqual(len(self.stored()["requests"]), DAILY_REQUESTS)
+
+    async def test_the_address_of_the_proxy_is_in_no_log(self) -> None:
+        cloud = await self.wired(Q7())
+        await (await self.start_instance(cloud)).stop()
+        with self.trouble(cloud, "away"):
+            await self.start_instance(cloud)
+        self.assertEqual([line for line in self.log.lines if line.startswith("socks:")], [])
+
     async def test_a_proxy_that_moved_is_found_again(self) -> None:
         cloud, instance = await self.start_wired(Q7())
         await cloud.proxy.close()
@@ -564,6 +880,7 @@ class EgressTests(ConnectionTests):
         instance = await self.start_instance(cloud)
         self.assertEqual((await self.health(instance))["status"], "Degraded")
         self.assertEqual((other.home_requests, other.broker.sign_ins), (0, 0))
+        self.assertEqual(len(self.stored()["requests"]), 1)
 
     async def test_a_test_reaches_only_this_computer(self) -> None:
         for host, port in (("example.org", 443), ("192.0.2.1", 443)):

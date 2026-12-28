@@ -28,7 +28,7 @@ from roborock.devices.transport.channel import Channel
 from roborock.devices.transport.local_channel import LocalChannel, LocalSession
 from roborock.devices.transport.mqtt_channel import MqttChannel, create_mqtt_channel
 from roborock.diagnostics import Diagnostics
-from roborock.exceptions import RoborockException
+from roborock.exceptions import RoborockException, RoborockUnsupportedFeature
 from roborock.mqtt.health_manager import HealthManager
 from roborock.mqtt.session import MqttParams, MqttQos, MqttSession, MqttSessionException, MqttSessionUnauthorized
 from roborock.protocol import create_mqtt_params
@@ -46,6 +46,27 @@ FAILURES = {"fail", "failed", "error"}
 
 class Refused(RoborockException):
     """The device answered and said that it does not do this."""
+
+
+class Unconfirmed(RoborockException):
+    """The answer to a command says neither that it was done nor that it was not."""
+
+
+def confirm(result: object) -> None:
+    """Fails for an answer of a vacuum in the home network that does not say that the command was done.
+
+    The library gives an empty record for the bare word "ok". An empty list and numbers from 0 up count as done too.
+    """
+    check(result)
+    if result == ["unknown_method"]:
+        raise RoborockUnsupportedFeature("The device does not know the command")
+    parts = cast("list[object]", result) if isinstance(result, list) else [result]
+    if result != {} and not all(map(_is_success, parts)):
+        raise Unconfirmed("The device answered something else")
+
+
+def _is_success(part: object) -> bool:
+    return part == "ok" or (isinstance(part, int) and part is not False and part >= 0)
 
 
 def check(result: object) -> None:
@@ -79,6 +100,10 @@ class Broker(MqttSession):
     @override
     def health_manager(self) -> HealthManager:
         return self._session.health_manager
+
+    @property
+    def trouble(self) -> str:
+        return self._session.trouble
 
     def is_accepted_again(self) -> bool:
         """Whether the broker took the sign-in after it had refused it. Says so once."""
@@ -223,7 +248,8 @@ class Household(DeviceManager):
             case "B01", _ if "sc" in model:
                 return self._q7(info, product, mqtt)
             case _:
-                self.unsupported.append((info.name, product.model))
+                if (info.name, product.model) not in self.unsupported:
+                    self.unsupported.append((info.name, product.model))
                 raise UnsupportedDeviceError(product.model)
 
     def _vacuum(

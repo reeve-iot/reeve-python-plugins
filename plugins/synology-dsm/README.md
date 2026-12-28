@@ -30,10 +30,20 @@ offline, and Reeve shows a problem whose repair asks for the login, and for a ne
 
 ### Encryption
 
-Most NAS make their certificate themselves, which no check accepts. The plugin then does not connect until you turn the
-check off. The connection is encrypted then too, but another device in the network could pose as the NAS. Leave the
-check on when your NAS has a certificate of a public authority, such as Let's Encrypt, and enter the name in that
-certificate as the address.
+Leave the check on when your NAS has a certificate of a public authority, such as Let's Encrypt, and enter the name in
+that certificate as the address. Most NAS make their certificate themselves, which no check accepts. Then turn the check
+off: the plugin remembers the certificate that the NAS has at the setup and sends the password only to a device that has
+it.
+
+- Nothing proves who answers during the setup itself. Set the NAS up in a network you trust.
+- When a public authority signed the remembered certificate, the plugin accepts a renewed one without asking. The new
+  one has to be signed by a public authority too and to be valid for a name that was in the old one. The address of the
+  NAS can be another one, such as an IP address.
+- When a device with any other certificate answers, the plugin connects no more and Reeve shows a problem. A NAS that
+  made a new certificate or was reset has another one. The repair shows its fingerprint, and once you confirm it the
+  plugin goes on.
+- An instance that a version before this check has made remembers the certificate at its first connection after the
+  update.
 
 With an address that begins with `http://` the password crosses the network as it is.
 

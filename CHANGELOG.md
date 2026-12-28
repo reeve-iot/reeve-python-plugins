@@ -59,6 +59,11 @@ yet is under `## <plugin> Unreleased`.
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
   the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
+- With `https://` and the check of the certificate off, the plugin remembers the certificate of the box at the setup, or
+  at the first connection of an instance that exists already, and signs in to no other device. By
+  itself it accepts only the renewal of a certificate that a public authority signed. A repair confirms any other new
+  certificate. The connection then uses no proxy.
+- A name of the box with an address that does not answer no longer keeps the plugin from the other addresses.
 
 ## hue Unreleased
 
@@ -73,6 +78,10 @@ yet is under `## <plugin> Unreleased`.
 
 - The plugin needs Reeve 1.7.2 or later, which provides SDK 1.16.0. An older Reeve refuses the update and goes on with
   the version it has, except for an installation by hand with `Repositories:CompatibilityEnforcement=Warn`.
+- With the check of the certificate off, the plugin remembers the certificate of the NAS at the setup, or at the first
+  connection of an instance that exists already, and sends the password to no other device. By itself it accepts
+  only the renewal of a certificate that a public authority signed. A repair confirms any other new certificate.
+- The login follows no redirect to another address.
 
 ## shelly Unreleased
 
