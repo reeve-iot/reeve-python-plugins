@@ -92,6 +92,7 @@ class Proxy:
         self.refuses = False
         self.trouble = ""
         """What is wrong with it: `hangs`, `closes`, `login` or `unreachable`."""
+        self.unreachable: set[str] = set()
         self._clients: set[asyncio.StreamWriter] = set()
 
     async def listen(self) -> None:
@@ -146,7 +147,7 @@ class Proxy:
         name = (await reader.readexactly((await reader.readexactly(1))[0])).decode()
         server = f"{name}:{int.from_bytes(await reader.readexactly(2))}"
         self.asked.append(server)
-        is_there = server in self.servers and self.trouble != "unreachable"
+        is_there = server in self.servers.keys() - self.unreachable and self.trouble != "unreachable"
         status = NOT_ALLOWED if self.refuses else OK if is_there else UNREACHABLE
         writer.write(bytes([SOCKS, status, 0, 1, 0, 0, 0, 0, 0, 0]))
         return self.servers[server] if status == OK else None

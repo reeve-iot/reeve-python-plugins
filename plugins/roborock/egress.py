@@ -11,6 +11,7 @@ import socket
 import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any, override
 
 import aiohttp
@@ -27,7 +28,11 @@ _WEB_SERVER = re.compile(rf"https://{_NAME}(?::[0-9]+)?/?", re.ASCII | re.IGNORE
 _BROKER = re.compile(rf"ssl://{_NAME}:[0-9]+", re.ASCII | re.IGNORECASE)
 KNOCK_SECONDS = 5
 """How long the proxy has to open a connection before the cloud is asked something."""
+BROKER_PAUSES = {False: timedelta(minutes=1), True: timedelta(minutes=10)}
+"""How long the broker is left alone at most after a trouble on the way, the second when the proxy itself works. No
+sign-in reached Roborock then, for which the library makes far longer pauses."""
 SILENT = "The proxy of Reeve, through which the plugin reaches the cloud, does not answer."
+UNREACHABLE = "The cloud of Roborock cannot be reached through the proxy of Reeve."
 _NOT_ALLOWED = 2
 """The answer of a SOCKS5 proxy for a server that the plugin was not given."""
 
@@ -52,7 +57,7 @@ def _refusal(code: int | None) -> str:
         return "The proxy of Reeve refused the connection to the cloud of Roborock."
     if code == _NOT_ALLOWED:
         return "Reeve does not let the plugin reach this server of Roborock."
-    return "The proxy of Reeve could not reach the server of Roborock."
+    return UNREACHABLE
 
 
 def check_web_server(url: str | None) -> None:
@@ -91,8 +96,10 @@ class ReeveConnector(ProxyConnector):
             return await super()._wrap_create_connection(*args, **kwargs)
         except ProxyError as error:
             raise NoWay(_refusal(error.error_code)) from None
-        except ProxyConnectionError, ProxyTimeoutError:
+        except ProxyConnectionError:
             raise NoWay(SILENT) from None
+        except ProxyTimeoutError:
+            raise NoWay(UNREACHABLE) from None
 
     async def knock(self, host: str, port: int) -> str | None:
         """Why the proxy leads to no connection to a server, if so. The server is told nothing."""
@@ -105,18 +112,25 @@ class ReeveConnector(ProxyConnector):
         except NoWay as error:
             return str(error)
         except TimeoutError:
-            return SILENT
+            return UNREACHABLE
         except OSError:
             return _refusal(None)
         transport.abort()
         return None
 
 
-async def knock(session: aiohttp.ClientSession, server: str) -> str | None:
-    """Looks before a question whether it would leave Reeve, as Roborock blocks an address that asks too often."""
-    connector, url = session.connector, URL(server)
-    assert isinstance(connector, ReeveConnector) and url.host is not None and url.port is not None
-    return await connector.knock(url.host, url.port)
+async def knock(session: aiohttp.ClientSession, *servers: str) -> str | None:
+    """Looks before a question whether it would leave Reeve, as Roborock blocks an address that asks too often.
+
+    Some questions go to two servers one after the other.
+    """
+    connector = session.connector
+    assert isinstance(connector, ReeveConnector)
+    for url in map(URL, servers):
+        assert url.host is not None and url.port is not None
+        if trouble := await connector.knock(url.host, url.port):
+            return trouble
+    return None
 
 
 class ReeveMqttSession(RoborockMqttSession):
@@ -171,8 +185,8 @@ class ReeveMqttSession(RoborockMqttSession):
                         await client.subscribe(topic)
                 yield client
         except aiomqtt.MqttError as error:
-            if isinstance(cause := error.__context__, socks.ProxyError):
-                self._tell(_reason(cause))
+            cause = error.__context__
+            self._tell(_reason(cause) if isinstance(cause, socks.ProxyError) else "")
             raise
         finally:
             async with self._client_lock:
@@ -182,13 +196,17 @@ class ReeveMqttSession(RoborockMqttSession):
         if trouble and trouble != self.trouble:
             _log.warning("%s", trouble)
         self.trouble = trouble
+        if trouble:
+            self._backoff = min(self._backoff, BROKER_PAUSES[trouble == UNREACHABLE])
 
 
 def _reason(error: socks.ProxyError) -> str:
     """The library wraps its own errors, and has the code of an answer only at the beginning of a text."""
     while isinstance(error.socket_err, socks.ProxyError):
         error = error.socket_err
-    if isinstance(error, socks.ProxyConnectionError) or isinstance(error.socket_err, TimeoutError):
+    if isinstance(error.socket_err, TimeoutError):
+        return UNREACHABLE
+    if isinstance(error, socks.ProxyConnectionError):
         return SILENT
     code = re.match("0x([0-9a-f]{2}):", str(error.msg)) if isinstance(error, socks.SOCKS5Error) else None
     return _refusal(None if code is None else int(code[1], 16))

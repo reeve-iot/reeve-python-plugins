@@ -24,8 +24,6 @@ from reeve.records import (
 )
 
 from connection import (
-    ASKED_ALL_DAY,
-    GOES_ON,
     REQUEST_SECONDS,
     SERVERS,
     Account,
@@ -199,9 +197,7 @@ class Roborock(PollingPlugin):
         except TimeoutError:
             _log.warning("Not all devices answered during the start.")
         self._starts_until = None
-        behind = ""
-        if self.store.is_behind:
-            behind = f"{self.store.trouble if self.store.has_requests_left else ASKED_ALL_DAY} {GOES_ON}"
+        behind = self.store.reason if self.store.is_behind else ""
         if behind and behind != self.behind:
             _log.warning("%s", behind)
         self.behind = behind

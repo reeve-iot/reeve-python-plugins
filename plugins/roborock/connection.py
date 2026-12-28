@@ -36,7 +36,7 @@ from roborock.exceptions import (
 )
 from roborock.web_api import IotLoginInfo, RoborockApiClient, UserWebApiClient
 
-from egress import NoWay, check_broker, check_web_server, cloud_session, knock
+from egress import UNREACHABLE, NoWay, check_broker, check_web_server, cloud_session, knock
 from household import Appliance, Household
 
 REQUEST_SECONDS = 10
@@ -50,6 +50,8 @@ UNANSWERED_REQUESTS = 2
 such times can lie within an hour."""
 RETRY_SECONDS = 60
 """How long the plugin waits before it looks again whether Reeve leads to the cloud."""
+LONGEST_RETRY_SECONDS = 10 * 60
+"""How long that gets when the proxy works and Roborock stays away."""
 DAY_SECONDS = 24 * 60 * 60
 DAILY_REQUESTS = 40
 """How many requests there may be in a day, those for the names of rooms included."""
@@ -69,6 +71,7 @@ ASKED_ALL_DAY = (
     "The plugin asks again as soon as a day has passed since the first of them."
 )
 GOES_ON = "New devices and names of rooms can be missing until then."
+LACKS = "New devices and names of rooms can be missing until the cloud is reached."
 NOT_STORED = (
     "Reeve cannot store when Roborock was asked, so the plugin does not ask for the devices: "
     "Roborock blocks an address that asks too often."
@@ -124,6 +127,12 @@ class SignIn:
             return cls(configuration["username"], configuration["baseUrl"], data)
         except AttributeError, TypeError, ValueError:
             raise PluginError("The saved sign-in cannot be read. Edit the configuration and sign in again.") from None
+
+    @property
+    def servers(self) -> tuple[str, str]:
+        """The one that has the account and the one that has its devices, in the order in which they are asked."""
+        assert self.data.rriot.r.a is not None
+        return self.server, self.data.rriot.r.a
 
     @property
     def configuration(self) -> dict[str, str]:
@@ -221,6 +230,7 @@ class Store(Cache):
         self.trouble = ""
         """Why Reeve did not lead to the cloud when something was to be asked last."""
         self._knocked_at = 0.0
+        self._pause = RETRY_SECONDS
         self.is_list_old = False
         """Whether the list of devices was not asked for because of that or of the limit of a day."""
         self.unnamed: set[str] = set()
@@ -287,13 +297,25 @@ class Store(Cache):
 
     @property
     def is_paused(self) -> bool:
-        return bool(self.trouble) and abs(time.time() - self._knocked_at) < RETRY_SECONDS
+        return bool(self.trouble) and abs(time.time() - self._knocked_at) < self._pause
 
     async def look(self, knock: Knock) -> None:
         """Finds out whether a question would leave Reeve. One that would not is not asked and does not count."""
         if self.is_open:
-            self.trouble = await knock() or ""
+            before, self.trouble = self.trouble, await knock() or ""
+            stays_away = before == self.trouble == UNREACHABLE
+            self._pause = min(2 * self._pause, LONGEST_RETRY_SECONDS) if stays_away else RETRY_SECONDS
             self._knocked_at = time.time()
+
+    @property
+    def reason(self) -> str:
+        """Why something was not asked for, and what follows from it."""
+        return f"{self.trouble} {LACKS}" if self.has_requests_left else f"{ASKED_ALL_DAY} {GOES_ON}"
+
+    @property
+    def retry(self) -> str:
+        minutes = self._pause // 60
+        return f"The plugin tries again in {'a minute' if minutes == 1 else f'{minutes} minutes'}."
 
     @property
     def is_due(self) -> bool:
@@ -384,8 +406,8 @@ class RoomNames(UserWebApiClient):
     ) -> None:
         super().__init__(client, signed_in.data)
         self._store = store
-        self._knock_at_home = partial(knock, session, signed_in.server)
-        self._knock_at_shared = partial(knock, session, signed_in.data.rriot.r.a or "")
+        self._knock_at_home = partial(knock, session, *signed_in.servers)
+        self._knock_at_shared = partial(knock, session, signed_in.servers[1])
 
     @override
     async def get_rooms(self) -> list[HomeDataRoom]:
@@ -460,12 +482,12 @@ class Account:
     async def _update_home(self, client: Client, session: aiohttp.ClientSession) -> None:
         known = await self._store.get()
         if self._store.is_due:
-            await self._store.look(partial(knock, session, self._signed_in.server))
+            await self._store.look(partial(knock, session, *self._signed_in.servers))
         self._store.is_list_old = self._store.is_due and not self._store.is_open
         if not self._store.may_ask:
             if known.home_data is None:
                 if self._store.is_paused:
-                    raise PluginError(f"{self._store.trouble} The plugin tries again in a minute.")
+                    raise PluginError(f"{self._store.trouble} {self._store.retry}")
                 if not self._store.has_requests_left:
                     raise PluginError(ASKED_ALL_DAY)
                 minutes = HOME_INTERVAL_SECONDS // 60
