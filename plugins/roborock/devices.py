@@ -65,7 +65,7 @@ from roborock.roborock_message import RoborockB01Props, RoborockDyadDataProtocol
 from roborock.roborock_typing import RoborockB01Q7Methods, RoborockCommand
 
 from connection import HOME
-from household import Appliance, Refused, Unconfirmed, confirm
+from household import Appliance, Unconfirmed, confirm
 
 type Reading = float | bool | str | datetime | None
 
@@ -893,37 +893,22 @@ class Q7Vacuum(Unit[Q7]):
     def __init__(self, device: Appliance, api: Q7PropertiesApi) -> None:
         super().__init__(device, Q7(api), Q7_PROPERTIES)
         self.speeds = {_label(speed): speed for speed in SCWindMapping}
-        self._asked: list[RoborockB01Props] = Q7_VALUES
 
     @override
     async def read(self) -> None:
-        try:
-            answer = await self._ask(self._asked)
-        except Refused:
-            answer = await self._ask_one_by_one()
+        answer = await self.api.api.send(RoborockB01Q7Methods.GET_PROP, {"property": Q7_VALUES})
         self.api.fault = answer.pop("fault", None)
         self.api.values = B01Props.from_dict(answer)
-
-    async def _ask(self, values: Sequence[RoborockB01Props]) -> dict[str, Any]:
-        return await self.api.api.send(RoborockB01Q7Methods.GET_PROP, {"property": values})
-
-    async def _ask_one_by_one(self) -> dict[str, Any]:
-        """Finds the values that the model does not know, for which it refuses a whole question. All know the status."""
-        first, *others = self._asked
-        answer, known = await self._ask([first]), [first]
-        for value in others:
-            with suppress(Refused):
-                answer |= await self._ask([value])
-                known.append(value)
-        self._asked = known
-        return answer
 
     @property
     @override
     def silence(self) -> str:
         if self.api.values.status is not None:
             return super().silence
-        return "never answered the question for its state. It may be switched off"
+        return (
+            "never answered the question for its state. It may be switched off, "
+            "or its model does not know one of the values and refuses them all"
+        )
 
     @property
     def _activity(self) -> str | None:

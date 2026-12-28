@@ -44,10 +44,6 @@ FAILURES = {"fail", "failed", "error"}
 """Results that are no success, although the answer has no error. Some devices give them in a list."""
 
 
-class Refused(RoborockException):
-    """The device answered and said that it does not do this."""
-
-
 class Unconfirmed(RoborockException):
     """The answer to a command says neither that it was done nor that it was not."""
 
@@ -182,9 +178,7 @@ class Q7Channel(Q7RpcChannel):
     async def send_command(self, command: CommandType, params: Any = None) -> DecodedB01Response:
         try:
             answer = await self._channel.send_command(command, params)
-        except RoborockException as error:
-            if str(error).startswith("B01 command failed with code"):
-                raise Refused("The device refused it") from None
+        except RoborockException:
             raise
         except Exception as error:
             raise RoborockException(f"A message could not be read: {type(error).__name__}") from error
