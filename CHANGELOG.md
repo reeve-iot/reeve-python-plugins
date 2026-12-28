@@ -15,7 +15,8 @@ yet is under `## <plugin> Unreleased`.
   consumables, and the readings of wet and dry vacuums, washing machines and dryers. Most vacuums are asked over the
   local network, the other devices through the cloud of Roborock, whose interface is unofficial. The latter are also the
   vacuums of the series Q7 and Q10. The account is signed in with a code from an e-mail. It needs Reeve 1.7.2 or later,
-  which provides SDK 1.16.0, and a plugin pool with Python 3.14 or 3.15.
+  which provides SDK 1.16.0, with its egress proxy, through which the plugin reaches the cloud, and a plugin pool with
+  Python 3.14 or 3.15.
 
 ## blebox Unreleased
 

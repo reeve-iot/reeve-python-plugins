@@ -23,8 +23,17 @@ from reeve.records import (
     RepairFlowSubmitRequest,
 )
 
-from connection import ASKED_ALL_DAY, GOES_ON, SERVERS, Account, SignIn, Store, ask_for_code, cloud_session, sign_in
+from connection import (
+    REQUEST_SECONDS,
+    SERVERS,
+    Account,
+    SignIn,
+    Store,
+    ask_for_code,
+    sign_in,
+)
 from devices import Unit, Vacuum, unit_of
+from egress import cloud_session
 from household import Appliance
 
 ACCOUNT, CODE, SEND = "account", "code", "send"
@@ -51,8 +60,8 @@ class Roborock(PollingPlugin):
     interval = 30
     absence: str | None = None
     """Why the devices of the account are not known."""
-    is_behind = False
-    """Whether new devices or names of rooms can be missing because of the limit of a day."""
+    behind = ""
+    """Why new devices or names of rooms can be missing."""
     refusal: str | None = ""
     """What is wrong with the sign-in. It is empty at first, so that an issue of an earlier run is taken back."""
 
@@ -70,7 +79,7 @@ class Roborock(PollingPlugin):
         self._starts_until = asyncio.get_running_loop().time() + START_SECONDS
         self.resources.push_async_callback(self._disown)
         await self._own()
-        self.session = await self.resources.enter_async_context(cloud_session())
+        self.session = await self.resources.enter_async_context(cloud_session(self.host, REQUEST_SECONDS))
         await self._load()
         self.resources.push_async_callback(self._leave)
         await self._join()
@@ -103,7 +112,7 @@ class Roborock(PollingPlugin):
         self.account = self._account(self.signed_in)
 
     def _account(self, signed_in: SignIn) -> Account:
-        return Account(signed_in, self.store, self._ready, self._refused)
+        return Account(self.host, signed_in, self.store, self._ready, self._refused)
 
     async def _leave(self) -> None:
         await self.account.close()
@@ -180,7 +189,7 @@ class Roborock(PollingPlugin):
                 await self._load()
             if self.account.devices is None:
                 await self._join()
-            elif self.store.is_behind and self.store.has_requests_left:
+            elif self.store.is_behind and self.store.is_open:
                 await self._catch_up()
         try:
             async with asyncio.timeout_at(self._starts_until):
@@ -188,9 +197,10 @@ class Roborock(PollingPlugin):
         except TimeoutError:
             _log.warning("Not all devices answered during the start.")
         self._starts_until = None
-        if self.store.is_behind and not self.is_behind:
-            _log.warning("%s %s", ASKED_ALL_DAY, GOES_ON)
-        self.is_behind = self.store.is_behind
+        behind = self.store.reason if self.store.is_behind else ""
+        if behind and behind != self.behind:
+            _log.warning("%s", behind)
+        self.behind = behind
         self.devices = [unit for unit in self.units if not unit.is_odd]
         if self.account.is_accepted_again() and self.refusal:
             self.refusal = None
@@ -213,8 +223,7 @@ class Roborock(PollingPlugin):
         if not message:
             waiting = [f"{device.name} did not answer yet." for device in self._waiting]
             missed = [f"{unit.name} {unit.trouble}." for unit in self.units if unit.is_missed]
-            behind = [ASKED_ALL_DAY, GOES_ON] if self.is_behind else []
-            message = " ".join(waiting + missed + behind)
+            message = " ".join([*waiting, *missed, self.behind or self.account.trouble]).strip()
         if message:
             return {"status": "Degraded", "message": message}
         return await super().health_get(host, request)
@@ -245,10 +254,10 @@ class Roborock(PollingPlugin):
         answers = request["answers"]
         try:
             if request["stepId"] == ACCOUNT:
-                server = await ask_for_code(answers["username"].strip(), SERVERS.get(answers["region"]))
+                server = await ask_for_code(host, answers["username"].strip(), SERVERS.get(answers["region"]))
                 return flows.next_step(_code_form(server))
             username = request["priorStepAnswers"][ACCOUNT]["username"].strip()
-            signed_in = await sign_in(username, answers["server"], answers["code"].strip())
+            signed_in = await sign_in(host, username, answers["server"], answers["code"].strip())
         except reeve.PluginError as error:
             return flows.retry(error.message)
         return flows.finish(signed_in.configuration)
@@ -267,8 +276,8 @@ class Roborock(PollingPlugin):
         saved = (await host.settings_config_get({"instanceId": instance_id}))["config"]
         try:
             if request["stepId"] == SEND:
-                return flows.next_step(_code_form(await ask_for_code(saved["username"], saved["baseUrl"])))
-            signed_in = await sign_in(saved["username"], saved["baseUrl"], request["answers"]["code"].strip())
+                return flows.next_step(_code_form(await ask_for_code(host, saved["username"], saved["baseUrl"])))
+            signed_in = await sign_in(host, saved["username"], saved["baseUrl"], request["answers"]["code"].strip())
         except reeve.PluginError as error:
             return flows.retry(error.message)
         await host.settings_config_save(

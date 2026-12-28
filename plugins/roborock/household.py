@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import Any, cast, override
 from weakref import WeakSet
 
+from reeve import Host
 from roborock.data import HomeData, HomeDataDevice, HomeDataProduct, RoborockCategory, UserData
 from roborock.devices.cache import Cache, DeviceCache
 from roborock.devices.device import RoborockDevice
@@ -29,12 +30,13 @@ from roborock.devices.transport.mqtt_channel import MqttChannel, create_mqtt_cha
 from roborock.diagnostics import Diagnostics
 from roborock.exceptions import RoborockException, RoborockUnsupportedFeature
 from roborock.mqtt.health_manager import HealthManager
-from roborock.mqtt.roborock_session import RoborockMqttSession
 from roborock.mqtt.session import MqttParams, MqttQos, MqttSession, MqttSessionException, MqttSessionUnauthorized
 from roborock.protocol import create_mqtt_params
 from roborock.protocols.b01_q7_protocol import CommandType
 from roborock.protocols.v1_protocol import create_security_data
 from roborock.web_api import UserWebApiClient
+
+from egress import ReeveMqttSession
 
 REFUSAL_PAUSE_SECONDS = 6 * 60 * 60
 """How long the broker is left alone after it refused the sign-in. The library waits as long when that happens later."""
@@ -73,12 +75,12 @@ def check(result: object) -> None:
 class Broker(MqttSession):
     """The connection to the MQTT broker of the cloud, which is made when a device first needs it."""
 
-    def __init__(self, params: MqttParams, on_refused: Callable[[], None]) -> None:
+    def __init__(self, host: Host, params: MqttParams, on_refused: Callable[[], None]) -> None:
         def refused() -> None:
             self._was_refused = True
             on_refused()
 
-        self._session = RoborockMqttSession(replace(params, unauthorized_hook=refused))
+        self._session = ReeveMqttSession(host, replace(params, unauthorized_hook=refused))
         self._starting = asyncio.Lock()
         self._is_started = False
         self._is_closed = False
@@ -94,6 +96,10 @@ class Broker(MqttSession):
     @override
     def health_manager(self) -> HealthManager:
         return self._session.health_manager
+
+    @property
+    def trouble(self) -> str:
+        return self._session.trouble
 
     def is_accepted_again(self) -> bool:
         """Whether the broker took the sign-in after it had refused it. Says so once."""
@@ -186,6 +192,7 @@ class Household(DeviceManager):
 
     def __init__(
         self,
+        host: Host,
         data: UserData,
         web_api: UserWebApiClient,
         cache: Cache,
@@ -194,7 +201,7 @@ class Household(DeviceManager):
     ) -> None:
         self._data = data
         self._params = create_mqtt_params(data.rriot)
-        self.broker = Broker(self._params, on_refused)
+        self.broker = Broker(host, self._params, on_refused)
         super().__init__(web_api, self._create, self.broker, cache, Diagnostics())
         self._on_ready = on_ready
         self._local: WeakSet[LocalChannel] = WeakSet()

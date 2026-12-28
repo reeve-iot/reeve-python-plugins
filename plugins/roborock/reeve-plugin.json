@@ -7,7 +7,8 @@
   "python": { "versions": [ "3.14", "3.15" ] },
   "capabilities": [ "input" ],
   "minSdkVersion": "1.16.0",
-  "permissions": [ "settings", "storage" ],
+  "permissions": [ "settings", "storage", "http.outbound" ],
+  "hosts": [ "*.roborock.com" ],
   "declared": {
     "schemaVersion": 1,
     "factory": {
@@ -22,9 +23,9 @@
       "discoveryMatchers": [
         { "type": "dhcp", "criteria": { "hostnamePattern": "^roborock-" }, "prefill": {} }
       ],
-      "requestedPermissions": [ "settings", "storage" ],
+      "requestedPermissions": [ "settings", "storage", "http.outbound" ],
       "requestedDeviceTypes": [],
-      "requestedHosts": [],
+      "requestedHosts": [ "*.roborock.com" ],
       "supportsConfigFlow": true
     },
     "parts": { "blocks": [], "alertSubscribers": [] }

@@ -9,7 +9,8 @@ It is a port of the Home Assistant integration `roborock` and uses the same libr
 **The interface is unofficial.** Roborock has not published it and does not support its use. It was worked out from the
 app, can change at any time, and Roborock may cut the access of Reeve or of your account.
 
-The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
+The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs. It also needs the egress
+proxy of Reeve, see [the servers](#the-servers-of-roborock).
 
 ## Configuration
 
@@ -49,12 +50,29 @@ In the rest of this text a Q7 is one with such a model name. Other vacuums that 
 - Reeve runs an instance once, whatever the number of its replicas. While it replaces a pool process that hangs, both can
   use the account for a moment. The plugin closes its connections as soon as Reeve tells it that it has lost them.
 
+### The servers of Roborock
+
+The plugin reaches the cloud through the egress proxy of Reeve and in no other way, so Reeve shows these connections and
+an operator can stop them. The settings `Plugins:Pools:EgressProxy` have to be set. The Helm chart and the Compose files
+of Reeve do that. Without them Reeve refuses to run the plugin with `egress_proxy_not_configured`.
+
+The manifest asks for `*.roborock.com`. The plugin uses these servers, and sends the sign-in to no other domain:
+
+| Server | For |
+|---|---|
+| `usiot`, `euiot`, `cniot` or `ruiot.roborock.com`, HTTPS | Finding the account and signing in |
+| The two that Roborock names at the sign-in, such as `api-us.roborock.com`, HTTPS, and `mqtt-us.roborock.com`, MQTT with TLS on port 8883 | The list of devices, and the messages of the devices |
+
+The connection to a vacuum in the home network is direct.
+
 ### Requests to Roborock
 
 Roborock blocks an address that asks its cloud too often. The plugin keeps the list of devices, encrypted, and asks for
 it only when it starts, at most every 40 minutes and 40 times in a day, however often it is restarted. The names of
 rooms that the list lacks, which are those of a shared vacuum, count too. A start that is given up before the answer
-came may ask once more. When Reeve cannot store the time of a question, the plugin goes on with what it knows.
+came may ask once more. A question for which the proxy of Reeve leads to no server is not asked and does not count: the
+plugin looks again after a minute, later after up to ten, and the health of the instance says what is in the way. When
+Reeve cannot store the time of a question, the plugin goes on with what it knows.
 
 When the questions of a day are used up, the plugin goes on with the devices it knows, and the health of the instance
 says that new ones and names of rooms can be missing. It asks for them by itself as soon as it may, while the devices
