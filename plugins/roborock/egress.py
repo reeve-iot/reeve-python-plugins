@@ -12,7 +12,7 @@ import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import Any, override
+from typing import Any, NamedTuple, override
 
 import aiohttp
 import aiomqtt
@@ -41,6 +41,14 @@ _mqtt_log = logging.getLogger(f"{__name__}.mqtt")
 _mqtt_log.setLevel(logging.WARNING)
 logging.getLogger("python_socks").setLevel(logging.INFO)
 logging.getLogger("socks").setLevel(logging.INFO)
+
+
+class Trouble(NamedTuple):
+    """Why a question would not leave Reeve."""
+
+    text: str
+    has_left: bool
+    """Whether a connection to a server was made or tried all the same, of which there should not be many."""
 
 
 class NoWay(aiohttp.ClientError):
@@ -119,17 +127,17 @@ class ReeveConnector(ProxyConnector):
         return None
 
 
-async def knock(session: aiohttp.ClientSession, *servers: str) -> str | None:
+async def knock(session: aiohttp.ClientSession, *servers: str) -> Trouble | None:
     """Looks before a question whether it would leave Reeve, as Roborock blocks an address that asks too often.
 
     Some questions go to two servers one after the other.
     """
     connector = session.connector
     assert isinstance(connector, ReeveConnector)
-    for url in map(URL, servers):
+    for number, url in enumerate(map(URL, servers)):
         assert url.host is not None and url.port is not None
-        if trouble := await connector.knock(url.host, url.port):
-            return trouble
+        if text := await connector.knock(url.host, url.port):
+            return Trouble(text, has_left=number > 0 or text == UNREACHABLE)
     return None
 
 
