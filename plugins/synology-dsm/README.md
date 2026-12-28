@@ -60,13 +60,3 @@ can read.
 | Restart, shut down | Actions of the instance in the administration of Reeve, which ask before they do it. No automation can start them |
 
 A value that the NAS does not know, or not at the moment, is empty.
-
-Not ported:
-
-- Surveillance Station with its cameras and the home mode, the photos, and the NAS as a place for backups.
-- External USB disks: asking for them wakes them up.
-- Updates of packages, and installing an update of DSM.
-- The mode of the fans, the uptime, the size of the memory and of the swap space, the load averages of one and five
-  minutes, the parts of the processor load, the highest temperature in a volume, and the single checks of the Security
-  Advisor.
-- A UPS at the NAS, which the library does not know.

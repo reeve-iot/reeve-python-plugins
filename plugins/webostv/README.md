@@ -71,13 +71,6 @@ Switching off and everything else works from every pool that reaches the TV.
 | Play, pause, stop | Of the app in the foreground |
 | Next, previous | The next and previous channel on live TV, and otherwise fast forward and rewind |
 
-Not ported, because a media player in Reeve has no member for it: the buttons of the remote control, messages on the
-screen, the sound output, steps of the volume, switching the screen alone off, going to a channel by its name or number,
-the picture of the app, and any other command of webOS. Apps do not tell what they play.
-
-Not ported either: a choice of the sources that are shown, a hardware address entered by hand, and following a TV to a
-new address.
-
 ## Security
 
 The connection is encrypted. The plugin remembers the certificate of the TV at the pairing and sends the key only to a

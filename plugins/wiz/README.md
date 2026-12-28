@@ -30,8 +30,7 @@ A light answers only while its wall switch is on, also when the instance starts.
 
 A light with two heads is one light. The brightness of a light does not go below what the model can do, mostly 10 %.
 
-Not ported are the balance between two heads and the signal strength. A color is sent the way the library mixes it, with
-the warm white of the light and without its cold white. The scene Rhythm is shown when it runs but cannot be chosen.
+A color is sent the way the library mixes it, with the warm white of the light.
 
 ## The network
 

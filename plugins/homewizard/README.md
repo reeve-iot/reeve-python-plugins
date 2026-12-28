@@ -33,8 +33,4 @@ that was added with API v1 and has API v2 since an update is paired when you edi
 | Watermeter | A sensor with flow, and the volume as a property |
 | Plug-In Battery | A sensor with battery level, power, energy, voltage and current |
 
-An Energy Socket whose child lock is on cannot be switched.
-
-Not ported: tariffs, apparent and reactive power, power factor, frequency, voltage sags and swells, power failures,
-average and peak demand, Wi-Fi strength, uptime, battery cycles, the mode of a battery group, the brightness of the
-status light, the cloud connection and the identify button.
+Turn the child lock of an Energy Socket off before you switch it.

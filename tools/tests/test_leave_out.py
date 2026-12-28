@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import io
 import tarfile
@@ -145,7 +146,14 @@ def test_the_code_is_found_in_a_file_with_another_name(tmp_path: Path, name: str
 
 @pytest.mark.parametrize(
     ("name", "content"),
-    [("a.egg", b""), ("a.whl", b""), ("a.zip", b""), ("a.tar.gz", b""), ("data.bin", zipped())],
+    [
+        ("a.egg", b""),
+        ("a.whl", b""),
+        ("a.zip", b""),
+        ("a.tar.gz", b""),
+        ("data.bin", zipped()),
+        ("more.bin", gzip.compress(b"")),
+    ],
 )
 def test_an_archive_fails_as_nobody_looks_into_it(tmp_path: Path, name: str, content: bytes) -> None:
     path = f"linux-x64/packages/{name}"

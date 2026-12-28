@@ -18,12 +18,10 @@ The [requirements](../../README.md#requirements) say which version of Reeve the 
 
 ## What is ported
 
-| Ported | Not ported |
-|---|---|
-| Switches | Light colours and effects |
-| Covers with position and tilt | Climate |
-| Lights: on, off, brightness | Buttons |
-| Sensors, leak and window sensors | Firmware updates |
+- Switches
+- Covers with position and tilt
+- Lights: on, off and brightness
+- Sensors, leak and window sensors
 
 The relays of one box are the channels of one switch. The measurements of a box share a sensor, unless it measures the
 same thing twice.

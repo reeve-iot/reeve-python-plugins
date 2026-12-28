@@ -6,8 +6,7 @@ that are paired with it. One instance of the plugin is one bridge.
 It is a port of the Home Assistant integration `hue` and uses the same library,
 [`aiohue`](https://github.com/home-assistant-libs/aiohue).
 
-It works with bridges that have API v2: the square Hue Bridge with current software, and the Hue Bridge Pro. The old
-round bridge has only API v1 and is refused.
+It works with bridges that have API v2: the square Hue Bridge with current software, and the Hue Bridge Pro.
 
 The [requirements](../../README.md#requirements) say which version of Reeve the plugin needs.
 
@@ -41,15 +40,10 @@ certificate that the bridge has when you pair it, and sends the key only to a de
 | Zigbee connection | A device that the bridge cannot reach is offline |
 
 The bridge reports each change itself. When the connection breaks, the plugin connects again within a few seconds and
-reads everything anew. Button presses in between are lost.
+reads everything anew.
 
 The bridge takes about ten commands per second, so the plugin sends them one after another with a tenth of a second
 between them. To switch many lamps at once, use a room or a zone.
 
 The library checks the connection every minute by renaming an entry that it adds to the bridge for this, a geofence
 client whose name starts with `aiohue_`.
-
-Not ported: the old round bridge and API v1, the single colors of a gradient strip, MotionAware areas, entertainment
-areas, automations of the Hue app, switching a sensor off, the sounds of the doorbell chime, the identify and flash
-commands, the behaviour after a power failure, dynamic scenes and their speed, software updates, and the option to
-ignore the connection state of lamps of other makers.
